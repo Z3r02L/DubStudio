@@ -128,6 +128,8 @@ async function startServer() {
       let imdbId = typeof req.query.imdbId === 'string' ? req.query.imdbId.trim() : '';
       const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
       const titleRomaji = typeof req.query.titleRomaji === 'string' ? req.query.titleRomaji.trim() : undefined;
+      const titleRu = typeof req.query.titleRu === 'string' ? req.query.titleRu.trim() : undefined;
+      const titleJa = typeof req.query.titleJa === 'string' ? req.query.titleJa.trim() : undefined;
       const malId = req.query.malId ? Number(req.query.malId) || undefined : undefined;
       const season = Math.max(1, Number(req.query.season) || 1);
       const episode = Math.max(1, Number(req.query.episode) || 1);
@@ -141,7 +143,17 @@ async function startServer() {
         return;
       }
 
-      const tracks = await searchOnlineSubtitles({ imdbId, malId, season, episode, type, title, titleRomaji });
+      const tracks = await searchOnlineSubtitles({
+        imdbId,
+        malId,
+        season,
+        episode,
+        type,
+        title,
+        titleRomaji,
+        titleRu,
+        titleJa,
+      });
       res.json({ imdbId: imdbId || null, tracks });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка поиска субтитров.' });

@@ -7,6 +7,7 @@ export interface ExtractedTimingCue {
   startTime: number;
   endTime: number;
   speaker: string;
+  gender?: 'male' | 'female' | 'neutral';
   text: string;
 }
 
@@ -25,6 +26,9 @@ const ALLOWED_MEDIA_PROXY_HOSTS = [
   'animejoy.ru',
   'solodcdn.com',
   'kodik-cdn.com',
+  'anisub.watchflix.tech',
+  'watchflix.tech',
+  'anisub.tv',
 ];
 
 const PRIVATE_IP_PATTERNS = [
@@ -360,6 +364,7 @@ function parseTranscriptionOutput(rawText: string, offsetSec: number): Extracted
         startTime?: number | string;
         endTime?: number | string;
         speaker?: string;
+        gender?: string;
         text?: string;
       }>;
       if (Array.isArray(parsed)) {
@@ -372,10 +377,20 @@ function parseTranscriptionOutput(rawText: string, offsetSec: number): Extracted
           const text = String(item.text || '').trim();
           if (!Number.isFinite(s) || !text) continue;
           const safeEnd = Number.isFinite(e) && e > s ? e : s + 2.4;
+          const rawGender = String(item.gender || '').toLowerCase();
+          const gender: 'male' | 'female' | 'neutral' | undefined =
+            rawGender === 'male' || rawGender === 'm'
+              ? 'male'
+              : rawGender === 'female' || rawGender === 'f'
+                ? 'female'
+                : rawGender === 'neutral'
+                  ? 'neutral'
+                  : undefined;
           cues.push({
             startTime: Number((Math.max(0, s) + offsetSec).toFixed(2)),
             endTime: Number((Math.max(s + 0.35, safeEnd) + offsetSec).toFixed(2)),
             speaker: String(item.speaker || 'Персонаж 1').trim().slice(0, 60),
+            gender,
             text: text.slice(0, 320),
           });
         }
@@ -478,8 +493,9 @@ export async function extractTimingsWithGemini(params: {
     'Listen carefully to this audio clip from an anime/series/movie and extract all spoken dialogue lines with accurate start/end timestamps in seconds.',
     langHint,
     castHint,
+    'Identify each speaker voice gender as "male", "female", or "neutral" based on their vocal timbre.',
     'Ignore purely instrumental music or background noise without speech.',
-    'Return ONLY a valid JSON array with objects: [{"startTime": 1.25, "endTime": 4.10, "speaker": "Name", "text": "Spoken line"}].',
+    'Return ONLY a valid JSON array with objects: [{"startTime": 1.25, "endTime": 4.10, "speaker": "Name", "gender": "male", "text": "Spoken line"}].',
   ].join('\n');
 
   const response = await ai.models.generateContent({

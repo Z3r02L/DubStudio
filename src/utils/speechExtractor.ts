@@ -9,6 +9,7 @@ export interface DetectedSpeechSegment {
   endTime: number;
   speaker: string;
   speakerIndex: number;
+  gender?: 'male' | 'female' | 'neutral';
   text: string;
   energy: number;
 }

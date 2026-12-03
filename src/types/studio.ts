@@ -81,6 +81,7 @@ export interface Character {
   name: string;
   role: 'Main' | 'Supporting';
   gender?: VoiceGender;
+  aliases?: string[];
   note?: string;
   avatar?: string;
   color: string;
@@ -244,6 +245,8 @@ export interface CatalogCharacter {
   id: string;
   name: string;
   role: 'Main' | 'Supporting';
+  gender?: VoiceGender;
+  aliases?: string[];
   avatar?: string;
 }
 

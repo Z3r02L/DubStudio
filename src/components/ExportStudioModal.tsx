@@ -1,5 +1,4 @@
-import React, { useRef, useState } from 'react';
-import JSZip from 'jszip';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   FileText,
@@ -11,7 +10,7 @@ import {
   Upload,
   Loader2,
 } from 'lucide-react';
-import { DubProject, FALLBACK_STORYBOARD_FRAMES } from '../types/studio';
+import { DubProject } from '../types/studio';
 import {
   exportCastingScriptCsv,
   exportToAss,
@@ -19,11 +18,11 @@ import {
   triggerFileDownload,
 } from '../utils/subtitles';
 import {
-  getAudibleTracks,
-  loadAudioBlob,
-  MixableAudioItem,
-  renderMixedWav,
-} from '../utils/audioDb';
+  buildProjectSlug,
+  exportDubbedVideoWebmFile,
+  exportMixedWavFile,
+  exportStemsZipArchive,
+} from '../utils/exportMedia';
 
 interface ExportStudioModalProps {
   project: DubProject;
@@ -33,14 +32,6 @@ interface ExportStudioModalProps {
   onClose: () => void;
   onImportProjectJson: (project: DubProject) => void;
   onNotify: (msg: string) => void;
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const r = parseInt(clean.slice(0, 2) || '00', 16);
-  const g = parseInt(clean.slice(2, 4) || '00', 16);
-  const b = parseInt(clean.slice(4, 6) || '00', 16);
-  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
 }
 
 export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
@@ -57,105 +48,39 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
   const [renderProgress, setRenderProgress] = useState<number>(0);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
-  const safeSlug = (project.meta.titleEn || project.meta.titleRu || 'dubdesk')
-    .toLowerCase()
-    .replace(/[^a-z0-9а-яё]+/gi, '_')
-    .slice(0, 40);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyTask) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busyTask, onClose]);
 
-  const collectMixableItems = (): MixableAudioItem[] => {
-    const items: MixableAudioItem[] = [];
-    const audibleSessionTracks = getAudibleTracks(project.audioTracks);
-    for (const tr of audibleSessionTracks) {
-      items.push({
-        blobId: tr.id,
-        startSec: tr.startTime + tr.offsetMs / 1000,
-        volume: tr.volume * dubVolume,
-      });
-    }
-    const hasSoloChar = project.characters.some((c) => c.solo);
-    const charMap = new Map(project.characters.map((c) => [c.id, c]));
-    for (const cue of project.cues) {
-      if (!cue.activeTakeId) continue;
-      const ch = charMap.get(cue.characterId);
-      if (ch && (hasSoloChar ? !ch.solo : ch.muted)) continue;
-      items.push({
-        blobId: cue.activeTakeId,
-        startSec: cue.startTime,
-        volume: dubVolume,
-      });
-    }
-    return items;
-  };
+  const safeSlug = buildProjectSlug(project);
 
   const handleExportStemsZip = async () => {
     setBusyTask('stems');
     try {
-      const zip = new JSZip();
-      let count = 0;
-
-      for (const tr of project.audioTracks) {
-        const blob = await loadAudioBlob(tr.id);
-        if (!blob) continue;
-        const ext = blob.type.includes('wav') ? 'wav' : blob.type.includes('ogg') ? 'ogg' : 'webm';
-        const cleanName = tr.speakerName.replace(/[^a-z0-9а-яё _-]+/gi, '_');
-        zip.file(`discord_tracks/${cleanName}_offset_${tr.offsetMs}ms.${ext}`, blob);
-        count++;
-      }
-
-      const charMap = new Map(project.characters.map((c) => [c.id, c]));
-      for (let i = 0; i < project.cues.length; i++) {
-        const cue = project.cues[i];
-        if (!cue.activeTakeId) continue;
-        const blob = await loadAudioBlob(cue.activeTakeId);
-        if (!blob) continue;
-        const chName = (charMap.get(cue.characterId)?.name || 'character').replace(/[^a-z0-9а-яё _-]+/gi, '_');
-        zip.file(`cue_takes/${String(i + 1).padStart(3, '0')}_${chName}.webm`, blob);
-        count++;
-      }
-
+      const count = await exportStemsZipArchive(project, safeSlug);
       if (count === 0) {
         onNotify('Пока нет записанных аудиодорожек или дублей для экспорта стемов.');
-        return;
+      } else {
+        onNotify(`ZIP-архив из ${count} раздельных дорожек скачан.`);
       }
-
-      // Include timing manifest JSON for easy Premiere/DaVinci import
-      zip.file(
-        'stems_manifest.json',
-        JSON.stringify(
-          {
-            episode: project.meta,
-            tracks: project.audioTracks.map((t) => ({
-              speakerName: t.speakerName,
-              startTimeSec: t.startTime,
-              offsetMs: t.offsetMs,
-              volume: t.volume,
-              durationSec: t.durationSec,
-            })),
-          },
-          null,
-          2
-        )
-      );
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      triggerFileDownload(content, `${safeSlug}_stems.zip`, 'application/zip');
-      onNotify(`ZIP-архив из ${count} раздельных дорожек скачан.`);
     } finally {
       setBusyTask(null);
     }
   };
 
   const handleExportMixedWav = async () => {
-    const items = collectMixableItems();
-    if (items.length === 0) {
-      onNotify('Нет активных дорожек Discord или записанных дублей для сведения.');
-      return;
-    }
     setBusyTask('mix');
     try {
-      const wavBlob = await renderMixedWav(items, project.durationSec);
-      triggerFileDownload(wavBlob, `${safeSlug}_dub_mix.wav`, 'audio/wav');
-      onNotify('Сведённый WAV-микс озвучки успешно скачан.');
+      const ok = await exportMixedWavFile(project, dubVolume, safeSlug);
+      if (!ok) {
+        onNotify('Нет активных дорожек Discord или записанных дублей для сведения.');
+      } else {
+        onNotify('Сведённый WAV-микс озвучки успешно скачан.');
+      }
     } finally {
       setBusyTask(null);
     }
@@ -165,236 +90,59 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
     setBusyTask('video');
     setRenderProgress(0);
     try {
-      const renderLen = Math.min(project.durationSec, 90);
-      const canvas = document.createElement('canvas');
-      canvas.width = 1280;
-      canvas.height = 720;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas unavailable');
-
-      // Preload fallback storyboard images if no HTML video is loaded
-      const loadedFrames: HTMLImageElement[] = [];
-      if (!project.videoUrl) {
-        for (const src of FALLBACK_STORYBOARD_FRAMES) {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.src = src;
-          await new Promise<void>((res) => {
-            img.onload = () => res();
-            img.onerror = () => res();
-          });
-          loadedFrames.push(img);
-        }
-      }
-
-      // Prepare live Web Audio mix destination
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      const dest = audioCtx.createMediaStreamDestination();
-
-      const items = collectMixableItems();
-      const mixStartCtxTime = audioCtx.currentTime + 0.1;
-
-      for (const item of items) {
-        const blob = await loadAudioBlob(item.blobId);
-        if (!blob) continue;
-        try {
-          const decoded = await audioCtx.decodeAudioData((await blob.arrayBuffer()).slice(0));
-          const src = audioCtx.createBufferSource();
-          src.buffer = decoded;
-          const gain = audioCtx.createGain();
-          gain.gain.value = item.volume;
-          src.connect(gain);
-          gain.connect(dest);
-          if (item.startSec >= 0) {
-            src.start(mixStartCtxTime + item.startSec);
-          } else {
-            src.start(mixStartCtxTime, Math.abs(item.startSec));
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      const canvasStream = canvas.captureStream(24);
-      const combinedStream = new MediaStream([
-        ...canvasStream.getVideoTracks(),
-        ...dest.stream.getAudioTracks(),
-      ]);
-
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-        ? 'video/webm;codecs=vp9,opus'
-        : 'video/webm';
-      const recorder = new MediaRecorder(combinedStream, { mimeType });
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
-
-      const videoEl = videoRef.current;
-      if (videoEl && project.videoUrl) {
-        videoEl.currentTime = 0;
-        videoEl.volume = originalVolume;
-        try {
-          await videoEl.play();
-        } catch {
-          // ignore autoplay restriction
-        }
-      }
-
-      recorder.start(250);
-      const startedAt = performance.now();
-      const charMap = new Map(project.characters.map((c) => [c.id, c]));
-      const actorMap = new Map(project.actors.map((a) => [a.id, a]));
-      const style = project.subtitleStyle;
-
-      await new Promise<void>((resolve) => {
-        const drawFrame = () => {
-          const elapsed = (performance.now() - startedAt) / 1000;
-          setRenderProgress(Math.min(100, Math.round((elapsed / renderLen) * 100)));
-
-          ctx.fillStyle = '#07080B';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-          if (videoEl && project.videoUrl && videoEl.readyState >= 2) {
-            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-          } else if (loadedFrames.length > 0) {
-            const frame = loadedFrames[Math.floor(elapsed / 24) % loadedFrames.length];
-            if (frame.complete && frame.naturalWidth > 0) {
-              ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-            }
-          }
-
-          // Subtle gradient scrim
-          const grad = ctx.createLinearGradient(0, canvas.height * 0.65, 0, canvas.height);
-          grad.addColorStop(0, 'rgba(0,0,0,0)');
-          grad.addColorStop(1, 'rgba(0,0,0,0.72)');
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, canvas.height * 0.65, canvas.width, canvas.height * 0.35);
-
-          // Draw active styled subtitle
-          const activeCue = project.cues.find((c) => elapsed >= c.startTime && elapsed <= c.endTime);
-          if (activeCue) {
-            const ch = charMap.get(activeCue.characterId);
-            const actor = ch?.actorId ? actorMap.get(ch.actorId) : undefined;
-            const yBase = canvas.height * (1 - style.bottomOffset / 100);
-            const fontPx = Math.round(style.fontSize * 1.15);
-            ctx.font = `${style.fontWeight} ${fontPx}px ${style.fontFamily}`;
-            ctx.textAlign = style.textAlign;
-            const xAnchor =
-              style.textAlign === 'left'
-                ? 80
-                : style.textAlign === 'right'
-                  ? canvas.width - 80
-                  : canvas.width / 2;
-
-            const lines = activeCue.text.split('\n');
-            const lineH = fontPx * style.lineHeight;
-            const totalH = lines.length * lineH;
-
-            if (style.bgMode !== 'none') {
-              const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-              const boxW = maxW + style.bgPaddingX * 2;
-              const boxH = totalH + style.bgPaddingY * 2;
-              const boxX =
-                style.textAlign === 'left'
-                  ? xAnchor - style.bgPaddingX
-                  : style.textAlign === 'right'
-                    ? xAnchor - maxW - style.bgPaddingX
-                    : xAnchor - boxW / 2;
-              ctx.fillStyle = hexToRgba(style.bgColor, style.bgOpacity);
-              ctx.beginPath();
-              ctx.roundRect(boxX, yBase - totalH - style.bgPaddingY, boxW, boxH, style.bgRadius);
-              ctx.fill();
-            }
-
-            if (style.showSpeakerName && ch) {
-              ctx.font = `600 ${Math.round(fontPx * 0.55)}px ${style.fontFamily}`;
-              ctx.fillStyle = style.speakerColorFromTrack ? actor?.color || ch.color : '#E6EAF2';
-              ctx.fillText(ch.name, xAnchor, yBase - totalH - style.bgPaddingY - 8);
-              ctx.font = `${style.fontWeight} ${fontPx}px ${style.fontFamily}`;
-            }
-
-            const cueTextColor =
-              (style.textColorFromActor ?? true) && actor ? actor.color : style.textColor;
-            const useActorShadow = (style.shadowColorFromActor ?? false) && Boolean(actor);
-            const cueShadowColor = useActorShadow && actor ? actor.color : style.shadowColor;
-            const cueShadowBlur = useActorShadow
-              ? Math.max(style.shadowBlur, (style.outlineEnabled ? style.outlineWidth * 2 : 0) + 8)
-              : style.shadowBlur;
-
-            lines.forEach((line, idx) => {
-              const ly = yBase - (lines.length - 1 - idx) * lineH;
-              if (style.shadowEnabled) {
-                ctx.shadowColor = hexToRgba(
-                  cueShadowColor,
-                  useActorShadow ? Math.max(0.75, style.shadowOpacity) : style.shadowOpacity
-                );
-                ctx.shadowBlur = cueShadowBlur;
-                ctx.shadowOffsetX = style.shadowOffsetX;
-                ctx.shadowOffsetY = style.shadowOffsetY;
-              } else {
-                ctx.shadowColor = 'transparent';
-                ctx.shadowBlur = 0;
-              }
-              if (style.outlineEnabled && style.outlineWidth > 0) {
-                ctx.strokeStyle = style.outlineColor;
-                ctx.lineWidth = style.outlineWidth * 2;
-                ctx.lineJoin = 'round';
-                ctx.strokeText(line, xAnchor, ly);
-              }
-              ctx.fillStyle = cueTextColor;
-              ctx.fillText(line, xAnchor, ly);
-            });
-            ctx.shadowColor = 'transparent';
-          }
-
-          if (elapsed >= renderLen) {
-            recorder.stop();
-            resolve();
-            return;
-          }
-          requestAnimationFrame(drawFrame);
-        };
-        requestAnimationFrame(drawFrame);
+      await exportDubbedVideoWebmFile({
+        project,
+        videoEl: videoRef.current,
+        originalVolume,
+        dubVolume,
+        safeSlug,
+        onProgress: setRenderProgress,
       });
-
-      if (videoEl && project.videoUrl) videoEl.pause();
-      await audioCtx.close();
-
-      await new Promise<void>((res) => {
-        recorder.onstop = () => res();
-        if (recorder.state === 'inactive') res();
-      });
-
-      const webmBlob = new Blob(chunks, { type: 'video/webm' });
-      triggerFileDownload(webmBlob, `${safeSlug}_dubbed_memory.webm`, 'video/webm');
       onNotify('Памятное видео (.webm) с переозвучкой и субтитрами сохранено!');
     } catch {
-      onNotify('Не удалось записать видео в этом браузере. Попробуйте экспорт WAV-дорожек и ASS-субтитров.');
+      onNotify(
+        'Не удалось записать видео в этом браузере. Попробуйте экспорт WAV-дорожек и ASS-субтитров.'
+      );
     } finally {
       setBusyTask(null);
       setRenderProgress(0);
     }
   };
 
+  const activeTakesCount = project.cues.filter((c) => Boolean(c.activeTakeId)).length;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="w-full max-w-[680px] bg-[#14171D] border border-[#323948] rounded shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#252A35] flex items-center justify-between">
-          <div>
+    <div
+      onClick={() => {
+        if (!busyTask) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Экспорт субтитров, дорожек и видео"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[680px] bg-[#14171D] border border-[#323948] rounded shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-[#252A35] flex items-center justify-between gap-4">
+          <div className="min-w-0">
             <h2 className="font-display font-semibold text-base text-[#E6EAF2]">
               Экспорт субтитров, дорожек и видео
             </h2>
-            <p className="text-xs text-[#9BA4B5]">
-              {project.meta.titleRu || project.meta.titleEn} · S{String(project.meta.season).padStart(2, '0')}E
-              {String(project.meta.episode).padStart(2, '0')}
+            <p className="text-xs text-[#9BA4B5] truncate">
+              {project.meta.titleRu || project.meta.titleEn} · S
+              {String(project.meta.season).padStart(2, '0')}E
+              {String(project.meta.episode).padStart(2, '0')} · {project.cues.length} реплик ·{' '}
+              {project.audioTracks.length} треков · {activeTakesCount} дублей
             </p>
           </div>
           <button
             type="button"
+            disabled={busyTask !== null}
             onClick={onClose}
-            className="p-1.5 text-[#9BA4B5] hover:text-[#E6EAF2] rounded"
+            className="p-1.5 text-[#9BA4B5] hover:text-[#E6EAF2] disabled:opacity-40 rounded"
+            aria-label="Закрыть окно экспорта"
           >
             <X className="w-4 h-4" />
           </button>
@@ -524,7 +272,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                 ) : (
                   <Film className="w-4 h-4 text-rose-400" />
                 )}
-                <div className="font-semibold text-[#E6EAF2]">
+                <div className="font-semibold text-[#E6EAF2] font-mono-tabular">
                   {busyTask === 'video' ? `Рендер ${renderProgress}%` : 'Видео с озвучкой .WebM'}
                 </div>
                 <p className="text-[11px] text-[#6C7486]">
@@ -532,6 +280,15 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                 </p>
               </button>
             </div>
+
+            {busyTask === 'video' && (
+              <div className="h-1.5 bg-[#0D0F13] border border-[#252A35] rounded overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-150"
+                  style={{ width: `${renderProgress}%` }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Project Backup JSON */}
@@ -567,7 +324,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
               <button
                 type="button"
                 onClick={() => jsonInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1B1F28] border border-[#252A35] hover:text-[#E6EAF2] text-[#9BA4B5] rounded"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1B1F28] border border-[#252A35] hover:text-[#E6EAF2] text-[#9BA4B5] rounded whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Открыть JSON</span>
@@ -582,7 +339,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                   );
                   onNotify('Резервная копия проекта (.json) сохранена.');
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1B1F28] border border-[#323948] hover:border-amber-500 text-[#E6EAF2] rounded"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1B1F28] border border-[#323948] hover:border-amber-500 text-[#E6EAF2] rounded whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Сохранить JSON</span>
