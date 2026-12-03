@@ -206,8 +206,11 @@ export const SubtitleStyler: React.FC<SubtitleStylerProps> = ({
             <input
               type="color"
               value={style.textColor}
-              onChange={(e) => patch('textColor', e.target.value)}
+              onChange={(e) =>
+                onChange({ ...style, textColor: e.target.value, textColorFromActor: false })
+              }
               className="w-7 h-6 bg-transparent border border-[#323948] rounded cursor-pointer"
+              title="Базовый цвет текста (для ролей без актёра или при отключённой привязке)"
             />
           </label>
 
@@ -265,6 +268,30 @@ export const SubtitleStyler: React.FC<SubtitleStylerProps> = ({
 
         <div className="space-y-1.5 pt-1">
           <label className="flex items-center justify-between cursor-pointer text-[#9BA4B5] hover:text-[#E6EAF2]">
+            <span>Цвет субтитров по актёру</span>
+            <input
+              type="checkbox"
+              checked={style.textColorFromActor ?? true}
+              onChange={(e) => patch('textColorFromActor', e.target.checked)}
+              className="accent-amber-500"
+            />
+          </label>
+          <label className="flex items-center justify-between cursor-pointer text-[#9BA4B5] hover:text-[#E6EAF2]">
+            <span>Цвет тени по актёру</span>
+            <input
+              type="checkbox"
+              checked={style.shadowColorFromActor ?? false}
+              onChange={(e) =>
+                onChange({
+                  ...style,
+                  shadowColorFromActor: e.target.checked,
+                  shadowEnabled: e.target.checked ? true : style.shadowEnabled,
+                })
+              }
+              className="accent-amber-500"
+            />
+          </label>
+          <label className="flex items-center justify-between cursor-pointer text-[#9BA4B5] hover:text-[#E6EAF2]">
             <span>Показывать имя персонажа над строкой</span>
             <input
               type="checkbox"
@@ -275,7 +302,7 @@ export const SubtitleStyler: React.FC<SubtitleStylerProps> = ({
           </label>
           {style.showSpeakerName && (
             <label className="flex items-center justify-between cursor-pointer text-[#9BA4B5] hover:text-[#E6EAF2]">
-              <span>Окрашивать имя цветом дорожки</span>
+              <span>Окрашивать имя цветом актёра / роли</span>
               <input
                 type="checkbox"
                 checked={style.speakerColorFromTrack}
@@ -353,8 +380,11 @@ export const SubtitleStyler: React.FC<SubtitleStylerProps> = ({
                 <input
                   type="color"
                   value={style.shadowColor}
-                  onChange={(e) => patch('shadowColor', e.target.value)}
+                  onChange={(e) =>
+                    onChange({ ...style, shadowColor: e.target.value, shadowColorFromActor: false })
+                  }
                   className="w-7 h-6 bg-transparent border border-[#323948] rounded cursor-pointer shrink-0"
+                  title="Базовый цвет тени (для ролей без актёра или при отключённой привязке)"
                 />
                 <div className="flex-1 space-y-1">
                   <div className="flex justify-between text-[#9BA4B5]">

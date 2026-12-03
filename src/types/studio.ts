@@ -38,6 +38,7 @@ export interface SubtitleStyle {
   letterSpacing: number; // px (-1..6)
   lineHeight: number; // 1.0..1.8
   textColor: string;
+  textColorFromActor?: boolean;
   textAlign: 'left' | 'center' | 'right';
   bottomOffset: number; // % from bottom (2..35)
   maxWidthPercent: number; // 45..96
@@ -51,6 +52,7 @@ export interface SubtitleStyle {
   // Shadow
   shadowEnabled: boolean;
   shadowColor: string;
+  shadowColorFromActor?: boolean;
   shadowOpacity: number; // 0..1
   shadowOffsetX: number; // -12..12
   shadowOffsetY: number; // -12..12
@@ -72,10 +74,13 @@ export interface SubtitlePreset {
   style: SubtitleStyle;
 }
 
+export type VoiceGender = 'male' | 'female' | 'neutral';
+
 export interface Character {
   id: string;
   name: string;
   role: 'Main' | 'Supporting';
+  gender?: VoiceGender;
   note?: string;
   avatar?: string;
   color: string;
@@ -88,6 +93,7 @@ export interface VoiceActor {
   id: string;
   name: string;
   voiceType: string;
+  gender?: VoiceGender;
   color: string;
   discordUserId?: string;
 }
@@ -323,6 +329,7 @@ export const BUILTIN_SUBTITLE_PRESETS: SubtitlePreset[] = [
       letterSpacing: 0.2,
       lineHeight: 1.28,
       textColor: '#FFFFFF',
+      textColorFromActor: true,
       textAlign: 'center',
       bottomOffset: 8,
       maxWidthPercent: 82,
@@ -358,6 +365,7 @@ export const BUILTIN_SUBTITLE_PRESETS: SubtitlePreset[] = [
       letterSpacing: 0.3,
       lineHeight: 1.35,
       textColor: '#FEF3C7',
+      textColorFromActor: true,
       textAlign: 'center',
       bottomOffset: 9,
       maxWidthPercent: 78,
@@ -393,6 +401,7 @@ export const BUILTIN_SUBTITLE_PRESETS: SubtitlePreset[] = [
       letterSpacing: 0.1,
       lineHeight: 1.38,
       textColor: '#F8FAFC',
+      textColorFromActor: true,
       textAlign: 'center',
       bottomOffset: 7,
       maxWidthPercent: 80,
@@ -428,6 +437,7 @@ export const BUILTIN_SUBTITLE_PRESETS: SubtitlePreset[] = [
       letterSpacing: 0.3,
       lineHeight: 1.32,
       textColor: '#FFFFFF',
+      textColorFromActor: true,
       textAlign: 'center',
       bottomOffset: 10,
       maxWidthPercent: 88,
@@ -456,18 +466,18 @@ export const BUILTIN_SUBTITLE_PRESETS: SubtitlePreset[] = [
 
 export function createInitialFallbackProject(): DubProject {
   const actors: VoiceActor[] = [
-    { id: 'actor-1', name: 'Алексей В.', voiceType: 'Баритон · главные роли', color: '#3B82F6' },
-    { id: 'actor-2', name: 'Мария К.', voiceType: 'Меццо-сопрано · женские роли', color: '#EC4899' },
-    { id: 'actor-3', name: 'Дмитрий Р.', voiceType: 'Характерный · вторые планы', color: '#F59E0B' },
+    { id: 'actor-1', name: 'Алексей В.', voiceType: 'Баритон · главные роли', gender: 'male', color: '#3B82F6' },
+    { id: 'actor-2', name: 'Мария К.', voiceType: 'Меццо-сопрано · женские роли', gender: 'female', color: '#EC4899' },
+    { id: 'actor-3', name: 'Дмитрий Р.', voiceType: 'Характерный · вторые планы', gender: 'male', color: '#F59E0B' },
   ];
 
   const characters: Character[] = [
-    { id: 'char-1', name: 'Spike Spiegel', role: 'Main', note: 'Спокойный, ироничный тон', color: STUDIO_TRACK_COLORS[0], actorId: 'actor-1', muted: false, solo: false },
-    { id: 'char-2', name: 'Jet Black', role: 'Main', note: 'Низкий хрипловатый голос', color: STUDIO_TRACK_COLORS[2], actorId: 'actor-3', muted: false, solo: false },
-    { id: 'char-3', name: 'Faye Valentine', role: 'Main', note: 'Дерзкая, быстрая подача', color: STUDIO_TRACK_COLORS[3], actorId: 'actor-2', muted: false, solo: false },
-    { id: 'char-4', name: 'Asimov Solensan', role: 'Supporting', note: 'Напряжённый, на взводе', color: STUDIO_TRACK_COLORS[6], actorId: 'actor-1', muted: false, solo: false },
-    { id: 'char-5', name: 'Katerina Solensan', role: 'Supporting', note: 'Тихий, тревожный голос', color: STUDIO_TRACK_COLORS[1], actorId: 'actor-2', muted: false, solo: false },
-    { id: 'char-6', name: 'Диктор эфира', role: 'Supporting', note: 'Радио-фильтр, дикторская подача', color: STUDIO_TRACK_COLORS[4], actorId: null, muted: false, solo: false },
+    { id: 'char-1', name: 'Spike Spiegel', role: 'Main', gender: 'male', note: 'Спокойный, ироничный тон', color: STUDIO_TRACK_COLORS[0], actorId: 'actor-1', muted: false, solo: false },
+    { id: 'char-2', name: 'Jet Black', role: 'Main', gender: 'male', note: 'Низкий хрипловатый голос', color: STUDIO_TRACK_COLORS[2], actorId: 'actor-3', muted: false, solo: false },
+    { id: 'char-3', name: 'Faye Valentine', role: 'Main', gender: 'female', note: 'Дерзкая, быстрая подача', color: STUDIO_TRACK_COLORS[3], actorId: 'actor-2', muted: false, solo: false },
+    { id: 'char-4', name: 'Asimov Solensan', role: 'Supporting', gender: 'male', note: 'Напряжённый, на взводе', color: STUDIO_TRACK_COLORS[6], actorId: 'actor-1', muted: false, solo: false },
+    { id: 'char-5', name: 'Katerina Solensan', role: 'Supporting', gender: 'female', note: 'Тихий, тревожный голос', color: STUDIO_TRACK_COLORS[1], actorId: 'actor-2', muted: false, solo: false },
+    { id: 'char-6', name: 'Диктор эфира', role: 'Supporting', gender: 'neutral', note: 'Радио-фильтр, дикторская подача', color: STUDIO_TRACK_COLORS[4], actorId: null, muted: false, solo: false },
   ];
 
   const cues: CueLine[] = [

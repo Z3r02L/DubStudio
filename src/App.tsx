@@ -18,7 +18,7 @@ import {
   buildCuesFromParsedSubtitles,
   parseSubtitleFile,
 } from './utils/subtitles';
-import { computeActorWorkloads } from './utils/workload';
+import { computeActorWorkloads, smartAutoBalanceCast } from './utils/workload';
 import {
   decodeAudioBlobMeta,
   deleteAudioBlob,
@@ -1714,53 +1714,25 @@ export default function App() {
     }
   };
 
-  // --- Auto-Balance Unassigned / Conflicting Roles Across Actors ---
+  // --- Auto-Balance Roles Across Actors With Gender Matching & Conflict Minimization ---
   const handleAutoBalanceCast = () => {
     if (project.actors.length === 0) return;
-
-    // Sort characters by total speech duration descending
-    const charDurations = new Map<string, number>();
-    for (const c of project.characters) {
-      const sec = project.cues
-        .filter((cue) => cue.characterId === c.id)
-        .reduce((s, cue) => s + Math.max(0.1, cue.endTime - cue.startTime), 0);
-      charDurations.set(c.id, sec);
-    }
-
-    const sortedChars = [...project.characters].sort(
-      (a, b) => (charDurations.get(b.id) || 0) - (charDurations.get(a.id) || 0)
-    );
-
-    const assignedChars: Character[] = project.characters.map((c) => ({ ...c, actorId: null }));
-    const actorLoad = new Map<string, number>(project.actors.map((a) => [a.id, 0]));
-
-    for (const ch of sortedChars) {
-      const target = assignedChars.find((x) => x.id === ch.id)!;
-      // Pick actor with fewest conflicts first, then lowest current speech load
-      let bestActorId = project.actors[0].id;
-      let bestScore = Infinity;
-
-      for (const actor of project.actors) {
-        target.actorId = actor.id;
-        const { allConflicts: testConflicts } = computeActorWorkloads(
-          project.cues,
-          assignedChars,
-          project.actors
-        );
-        const conflictPenalty = testConflicts.filter((cf) => cf.actorId === actor.id).length * 500;
-        const score = conflictPenalty + (actorLoad.get(actor.id) || 0);
-        if (score < bestScore) {
-          bestScore = score;
-          bestActorId = actor.id;
-        }
-      }
-
-      target.actorId = bestActorId;
-      actorLoad.set(bestActorId, (actorLoad.get(bestActorId) || 0) + (charDurations.get(ch.id) || 0));
-    }
+    const {
+      characters: assignedChars,
+      exactGenderMatches,
+      crossGenderMismatches,
+    } = smartAutoBalanceCast(project.cues, project.characters, project.actors);
 
     setProject((prev) => ({ ...prev, characters: assignedChars }));
-    notify('Роли автоматически сбалансированы по нагрузке с минимизацией конфликтов.');
+    if (crossGenderMismatches > 0) {
+      notify(
+        `Роли распределены (${exactGenderMatches} совпадений по полу). Для ${crossGenderMismatches} ролей не хватило актёров подходящего пола.`
+      );
+    } else {
+      notify(
+        `Роли умно распределены по мужским/женским голосам (${exactGenderMatches} точных совпадений) с минимизацией конфликтов.`
+      );
+    }
   };
 
   const hasSecondaryLang = useMemo(
@@ -1913,6 +1885,7 @@ export default function App() {
                   activeCue={activeCue}
                   nextCue={nextCue}
                   characters={project.characters}
+                  actors={project.actors}
                   subtitleStyle={project.subtitleStyle}
                   originalVolume={originalVolume}
                   dubVolume={dubVolume}
@@ -2023,7 +1996,15 @@ export default function App() {
                             }),
                           }))
                         }
-                        onAddCharacter={(name, note) =>
+                        onUpdateCharacter={(charId, patch) =>
+                          setProject((prev) => ({
+                            ...prev,
+                            characters: prev.characters.map((c) =>
+                              c.id === charId ? { ...c, ...patch } : c
+                            ),
+                          }))
+                        }
+                        onAddCharacter={(name, note, gender) =>
                           setProject((prev) => ({
                             ...prev,
                             characters: [
@@ -2032,6 +2013,7 @@ export default function App() {
                                 id: `char-${Date.now()}`,
                                 name,
                                 note,
+                                gender,
                                 role: 'Supporting',
                                 color:
                                   STUDIO_TRACK_COLORS[
@@ -2057,7 +2039,7 @@ export default function App() {
                             };
                           })
                         }
-                        onAddActor={(name, voiceType) =>
+                        onAddActor={(name, voiceType, gender) =>
                           setProject((prev) => ({
                             ...prev,
                             actors: [
@@ -2066,6 +2048,7 @@ export default function App() {
                                 id: `actor-${Date.now()}`,
                                 name,
                                 voiceType,
+                                gender,
                                 color:
                                   STUDIO_TRACK_COLORS[
                                     (prev.actors.length + 3) % STUDIO_TRACK_COLORS.length
@@ -2252,7 +2235,15 @@ export default function App() {
                   }),
                 }))
               }
-              onAddCharacter={(name, note) =>
+              onUpdateCharacter={(charId, patch) =>
+                setProject((prev) => ({
+                  ...prev,
+                  characters: prev.characters.map((c) =>
+                    c.id === charId ? { ...c, ...patch } : c
+                  ),
+                }))
+              }
+              onAddCharacter={(name, note, gender) =>
                 setProject((prev) => ({
                   ...prev,
                   characters: [
@@ -2261,6 +2252,7 @@ export default function App() {
                       id: `char-${Date.now()}`,
                       name,
                       note,
+                      gender,
                       role: 'Supporting',
                       color:
                         STUDIO_TRACK_COLORS[
@@ -2286,7 +2278,7 @@ export default function App() {
                   };
                 })
               }
-              onAddActor={(name, voiceType) =>
+              onAddActor={(name, voiceType, gender) =>
                 setProject((prev) => ({
                   ...prev,
                   actors: [
@@ -2295,6 +2287,7 @@ export default function App() {
                       id: `actor-${Date.now()}`,
                       name,
                       voiceType,
+                      gender,
                       color:
                         STUDIO_TRACK_COLORS[
                           (prev.actors.length + 3) % STUDIO_TRACK_COLORS.length

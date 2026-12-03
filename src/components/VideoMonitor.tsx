@@ -32,6 +32,7 @@ import {
   FALLBACK_STORYBOARD_FRAMES,
   OnlineVideoSource,
   SubtitleStyle,
+  VoiceActor,
 } from '../types/studio';
 import { formatTimecode } from '../utils/subtitles';
 
@@ -68,6 +69,7 @@ interface VideoMonitorProps {
   activeCue: CueLine | null;
   nextCue: CueLine | null;
   characters: Character[];
+  actors?: VoiceActor[];
   subtitleStyle: SubtitleStyle;
   originalVolume: number;
   dubVolume: number;
@@ -103,7 +105,10 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
 }
 
-export function buildSubtitleTextShadow(style: SubtitleStyle): string {
+export function buildSubtitleTextShadow(
+  style: SubtitleStyle,
+  shadowColorOverride?: string
+): string {
   const shadows: string[] = [];
 
   if (style.outlineEnabled && style.outlineWidth > 0) {
@@ -126,12 +131,28 @@ export function buildSubtitleTextShadow(style: SubtitleStyle): string {
   }
 
   if (style.shadowEnabled) {
-    shadows.push(
-      `${style.shadowOffsetX}px ${style.shadowOffsetY}px ${style.shadowBlur}px ${hexToRgba(
-        style.shadowColor,
-        style.shadowOpacity
-      )}`
-    );
+    const activeColor = shadowColorOverride || style.shadowColor;
+    if (shadowColorOverride) {
+      const clearBlur = Math.max(
+        style.shadowBlur,
+        (style.outlineEnabled ? style.outlineWidth * 2 : 0) + 8
+      );
+      const glowAlpha = Math.max(0.65, style.shadowOpacity);
+      shadows.push(
+        `${style.shadowOffsetX}px ${style.shadowOffsetY}px ${clearBlur}px ${hexToRgba(
+          activeColor,
+          Math.max(0.75, style.shadowOpacity)
+        )}`,
+        `0px 0px ${Math.max(10, clearBlur + 2)}px ${hexToRgba(activeColor, glowAlpha)}`
+      );
+    } else {
+      shadows.push(
+        `${style.shadowOffsetX}px ${style.shadowOffsetY}px ${style.shadowBlur}px ${hexToRgba(
+          activeColor,
+          style.shadowOpacity
+        )}`
+      );
+    }
   }
 
   return shadows.length > 0 ? shadows.join(', ') : 'none';
@@ -381,6 +402,7 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
   activeCue,
   nextCue,
   characters,
+  actors = [],
   subtitleStyle,
   originalVolume,
   dubVolume,
@@ -405,14 +427,33 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrubRef = useRef<HTMLDivElement | null>(null);
+  const watchHoverTimerRef = useRef<number | null>(null);
   const onVideoPlaybackErrorRef = useRef(onVideoPlaybackError);
   onVideoPlaybackErrorRef.current = onVideoPlaybackError;
 
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [watchScrubExpanded, setWatchScrubExpanded] = useState(false);
+  const [watchGroupBy, setWatchGroupBy] = useState<'actor' | 'character'>('actor');
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState<number>(0);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
+
+  useEffect(() => {
+    if (editorLayout !== 'watch') {
+      if (watchHoverTimerRef.current) {
+        window.clearTimeout(watchHoverTimerRef.current);
+        watchHoverTimerRef.current = null;
+      }
+      setWatchScrubExpanded(false);
+    }
+    return () => {
+      if (watchHoverTimerRef.current) {
+        window.clearTimeout(watchHoverTimerRef.current);
+        watchHoverTimerRef.current = null;
+      }
+    };
+  }, [editorLayout]);
 
   const isHlsStream = Boolean(
     videoUrl &&
@@ -477,10 +518,16 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
   }, []);
 
   const charMap = useMemo(() => new Map(characters.map((c) => [c.id, c])), [characters]);
+  const actorMap = useMemo(() => new Map(actors.map((a) => [a.id, a])), [actors]);
 
   const activeChar = useMemo(
     () => (activeCue ? charMap.get(activeCue.characterId) || null : null),
     [activeCue, charMap]
+  );
+
+  const activeActor = useMemo(
+    () => (activeChar?.actorId ? actorMap.get(activeChar.actorId) || null : null),
+    [activeChar, actorMap]
   );
 
   const nextChar = useMemo(
@@ -488,17 +535,73 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
     [nextCue, charMap]
   );
 
-  const hoveredCue = useMemo(() => {
-    if (hoverTime === null) return null;
-    return cues.find((c) => hoverTime >= c.startTime && hoverTime <= c.endTime) || null;
+  const hoveredCues = useMemo(() => {
+    if (hoverTime === null) return [];
+    return cues.filter((c) => hoverTime >= c.startTime && hoverTime <= c.endTime).slice(0, 3);
   }, [hoverTime, cues]);
+
+  const watchLanes = useMemo(() => {
+    const lanes: Array<{ id: string; name: string; color: string; cues: CueLine[] }> = [];
+
+    if (watchGroupBy === 'actor') {
+      const assignedCharIds = new Set<string>();
+      for (const actor of actors) {
+        const actorCharIds = new Set(
+          characters.filter((c) => c.actorId === actor.id).map((c) => c.id)
+        );
+        for (const id of actorCharIds) assignedCharIds.add(id);
+        const actorCues = cues.filter((c) => actorCharIds.has(c.characterId));
+        if (actorCues.length > 0) {
+          lanes.push({ id: actor.id, name: actor.name, color: actor.color, cues: actorCues });
+        }
+      }
+      const unassignedCues = cues.filter((c) => !assignedCharIds.has(c.characterId));
+      if (unassignedCues.length > 0) {
+        lanes.push({
+          id: 'lane-unassigned',
+          name: 'Без актёра',
+          color: '#6C7486',
+          cues: unassignedCues,
+        });
+      }
+    } else {
+      const seenIds = new Set<string>();
+      for (const ch of characters) {
+        const charCues = cues.filter((c) => c.characterId === ch.id);
+        if (charCues.length > 0) {
+          lanes.push({ id: ch.id, name: ch.name, color: ch.color, cues: charCues });
+          seenIds.add(ch.id);
+        }
+      }
+      const orphanCues = cues.filter((c) => !seenIds.has(c.characterId));
+      if (orphanCues.length > 0) {
+        lanes.push({ id: 'lane-other', name: 'Прочие', color: '#9BA4B5', cues: orphanCues });
+      }
+    }
+
+    if (lanes.length === 0) {
+      lanes.push({
+        id: 'lane-empty',
+        name: watchGroupBy === 'actor' ? 'Актёры' : 'Роли',
+        color: '#9BA4B5',
+        cues: [],
+      });
+    }
+    return lanes;
+  }, [watchGroupBy, actors, characters, cues]);
 
   const storyboardFrame = useMemo(() => {
     const segment = Math.floor(currentTime / 24) % FALLBACK_STORYBOARD_FRAMES.length;
     return FALLBACK_STORYBOARD_FRAMES[segment];
   }, [currentTime]);
 
-  const textShadow = useMemo(() => buildSubtitleTextShadow(subtitleStyle), [subtitleStyle]);
+  const activeShadowColor =
+    (subtitleStyle.shadowColorFromActor ?? false) && activeActor ? activeActor.color : undefined;
+
+  const textShadow = useMemo(
+    () => buildSubtitleTextShadow(subtitleStyle, activeShadowColor),
+    [subtitleStyle, activeShadowColor]
+  );
   const bgRgba = useMemo(
     () => hexToRgba(subtitleStyle.bgColor, subtitleStyle.bgOpacity),
     [subtitleStyle.bgColor, subtitleStyle.bgOpacity]
@@ -861,8 +964,12 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
                   <div
                     className="mb-1 text-xs font-semibold tracking-wide"
                     style={{
-                      color: subtitleStyle.speakerColorFromTrack ? activeChar.color : '#E6EAF2',
-                      textShadow: '0 1px 4px rgba(0,0,0,0.9)',
+                      color: subtitleStyle.speakerColorFromTrack
+                        ? activeActor?.color || activeChar.color
+                        : '#E6EAF2',
+                      textShadow: activeShadowColor
+                        ? `0 1px 6px ${hexToRgba(activeShadowColor, Math.max(0.7, subtitleStyle.shadowOpacity))}`
+                        : '0 1px 4px rgba(0,0,0,0.9)',
                     }}
                   >
                     {activeChar.name}
@@ -876,7 +983,9 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
                       fontFamily: subtitleStyle.fontFamily,
                       fontSize: `${Math.max(11, Math.round(scaledFontSize * 0.68))}px`,
                       color: '#CBD5E1',
-                      textShadow: '0 1px 4px rgba(0,0,0,0.9)',
+                      textShadow: activeShadowColor
+                        ? `0 1px 6px ${hexToRgba(activeShadowColor, Math.max(0.7, subtitleStyle.shadowOpacity))}`
+                        : '0 1px 4px rgba(0,0,0,0.9)',
                     }}
                   >
                     {activeCue.secondaryText}
@@ -890,7 +999,10 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
                     fontWeight: subtitleStyle.fontWeight,
                     letterSpacing: `${subtitleStyle.letterSpacing}px`,
                     lineHeight: subtitleStyle.lineHeight,
-                    color: subtitleStyle.textColor,
+                    color:
+                      (subtitleStyle.textColorFromActor ?? true) && activeActor
+                        ? activeActor.color
+                        : subtitleStyle.textColor,
                     textShadow,
                     whiteSpace: 'pre-wrap',
                   }}
@@ -978,94 +1090,265 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
       </div>
 
       {/* Interactive Full-Width Player Progress Scrubber with Cue Markers */}
-      <div className="relative bg-[#14171D] border-t border-[#252A35] px-4 pt-2 pb-0.5 shrink-0">
-        <div
-          ref={scrubRef}
-          role="slider"
-          aria-label="Перемотка видео"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(safeDuration)}
-          aria-valuenow={Math.round(currentTime)}
-          onPointerDown={handleScrubPointerDown}
-          onPointerMove={handleScrubPointerMove}
-          onPointerUp={handleScrubPointerUp}
-          onPointerCancel={handleScrubPointerUp}
-          onPointerLeave={() => {
-            if (!isScrubbing) setHoverTime(null);
-          }}
-          className="group/scrub relative h-4 flex items-center cursor-pointer touch-none"
-        >
-          {/* Floating Hover Timestamp & Cue Preview Tooltip */}
-          {hoverTime !== null && (
-            <div
-              className="absolute bottom-full mb-1.5 -translate-x-1/2 pointer-events-none z-30 px-2 py-1 bg-[#0D0F13] border border-[#323948] rounded shadow-xl max-w-[260px]"
-              style={{
-                left: `${Math.max(4, Math.min(96, hoverPercent))}%`,
-              }}
-            >
-              <div className="font-mono-tabular text-[11px] font-semibold text-amber-400 text-center">
-                {formatTimecode(hoverTime)}
-              </div>
-              {hoveredCue && (
-                <div className="text-[10px] text-[#CBD5E1] truncate mt-0.5">
-                  {charMap.get(hoveredCue.characterId)?.name && (
-                    <span
-                      className="font-semibold mr-1"
-                      style={{ color: charMap.get(hoveredCue.characterId)?.color }}
+      <div
+        onMouseEnter={() => {
+          if (editorLayout !== 'watch') return;
+          if (watchHoverTimerRef.current) window.clearTimeout(watchHoverTimerRef.current);
+          watchHoverTimerRef.current = window.setTimeout(() => {
+            setWatchScrubExpanded(true);
+          }, 160);
+        }}
+        onMouseLeave={() => {
+          if (watchHoverTimerRef.current) {
+            window.clearTimeout(watchHoverTimerRef.current);
+            watchHoverTimerRef.current = null;
+          }
+          if (!isScrubbing) {
+            setWatchScrubExpanded(false);
+          }
+        }}
+        className="relative bg-[#14171D] border-t border-[#252A35] px-4 pt-2 pb-0.5 shrink-0"
+      >
+        {(() => {
+          const isWatchExpanded = editorLayout === 'watch' && (watchScrubExpanded || isScrubbing);
+          const expandedRailHeight = Math.min(160, Math.max(36, watchLanes.length * 20));
+          const expandedContainerHeight = expandedRailHeight + 8;
+
+          return (
+            <>
+              {isWatchExpanded && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="flex items-center justify-between gap-2 pb-1.5 text-[10px]"
+                >
+                  <span className="text-[#9BA4B5] font-medium whitespace-nowrap">
+                    {watchGroupBy === 'actor'
+                      ? `Таймлайн актёров (${watchLanes.length})`
+                      : `Таймлайн ролей (${watchLanes.length})`}
+                  </span>
+                  <div className="flex items-center p-0.5 bg-[#0D0F13] border border-[#252A35] rounded">
+                    <button
+                      type="button"
+                      onClick={() => setWatchGroupBy('actor')}
+                      className={`px-2 py-0.5 rounded font-medium transition-colors whitespace-nowrap ${
+                        watchGroupBy === 'actor'
+                          ? 'bg-[#252A35] text-amber-400'
+                          : 'text-[#9BA4B5] hover:text-[#E6EAF2]'
+                      }`}
                     >
-                      {charMap.get(hoveredCue.characterId)?.name}:
-                    </span>
-                  )}
-                  {hoveredCue.text}
+                      По актёрам
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWatchGroupBy('character')}
+                      className={`px-2 py-0.5 rounded font-medium transition-colors whitespace-nowrap ${
+                        watchGroupBy === 'character'
+                          ? 'bg-[#252A35] text-amber-400'
+                          : 'text-[#9BA4B5] hover:text-[#E6EAF2]'
+                      }`}
+                    >
+                      По ролям
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Base Rail */}
-          <div className="relative w-full h-1 group-hover/scrub:h-1.5 bg-[#252A35] rounded-full overflow-hidden transition-all">
-            {/* Subtle Cue Dialogue Regions on Scrub Rail */}
-            {cues.map((cue) => {
-              const leftPct = Math.max(0, Math.min(100, (cue.startTime / safeDuration) * 100));
-              const widthPct = Math.max(
-                0.35,
-                Math.min(100 - leftPct, ((cue.endTime - cue.startTime) / safeDuration) * 100)
-              );
-              const color = charMap.get(cue.characterId)?.color || '#9BA4B5';
-              return (
+              <div
+                ref={scrubRef}
+                role="slider"
+                aria-label="Перемотка видео"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(safeDuration)}
+                aria-valuenow={Math.round(currentTime)}
+                onPointerDown={(e) => {
+                  if (editorLayout === 'watch') setWatchScrubExpanded(true);
+                  handleScrubPointerDown(e);
+                }}
+                onPointerMove={handleScrubPointerMove}
+                onPointerUp={(e) => {
+                  handleScrubPointerUp(e);
+                  if (editorLayout === 'watch' && !e.currentTarget.matches(':hover')) {
+                    setWatchScrubExpanded(false);
+                  }
+                }}
+                onPointerCancel={handleScrubPointerUp}
+                onPointerLeave={() => {
+                  if (!isScrubbing) setHoverTime(null);
+                }}
+                className="group/scrub relative flex items-center cursor-pointer touch-none transition-[height] duration-200 ease-out"
+                style={{ height: isWatchExpanded ? `${expandedContainerHeight}px` : '16px' }}
+              >
+                {/* Floating Hover Timestamp & Multi-Cue Preview Tooltip */}
+                {hoverTime !== null && (
+                  <div
+                    className="absolute bottom-full mb-1.5 -translate-x-1/2 pointer-events-none z-30 px-2.5 py-1 bg-[#0D0F13] border border-[#323948] rounded shadow-xl max-w-[300px]"
+                    style={{
+                      left: `${Math.max(4, Math.min(96, hoverPercent))}%`,
+                    }}
+                  >
+                    <div className="font-mono-tabular text-[11px] font-semibold text-amber-400 text-center">
+                      {formatTimecode(hoverTime)}
+                    </div>
+                    {hoveredCues.map((hc) => {
+                      const ch = charMap.get(hc.characterId);
+                      const actor = ch?.actorId ? actorMap.get(ch.actorId) : null;
+                      const badgeColor =
+                        watchGroupBy === 'actor' && actor ? actor.color : ch?.color || '#9BA4B5';
+                      return (
+                        <div key={hc.id} className="text-[10px] text-[#CBD5E1] truncate mt-0.5">
+                          {(actor || ch) && (
+                            <span className="font-semibold mr-1" style={{ color: badgeColor }}>
+                              {watchGroupBy === 'actor'
+                                ? actor
+                                  ? `${actor.name}${ch ? ` (${ch.name})` : ''}:`
+                                  : `${ch?.name || 'Без актёра'}:`
+                                : `${ch?.name}:`}
+                            </span>
+                          )}
+                          {hc.text}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Base Rail */}
                 <div
-                  key={cue.id}
-                  className="absolute inset-y-0 opacity-45 pointer-events-none"
+                  className={`relative w-full overflow-hidden transition-all duration-200 ease-out ${
+                    isWatchExpanded
+                      ? 'bg-[#0D0F13] border border-[#252A35] rounded-[4px] overflow-y-auto'
+                      : 'h-1 group-hover/scrub:h-1.5 bg-[#252A35] rounded-full'
+                  }`}
+                  style={isWatchExpanded ? { height: `${expandedRailHeight}px` } : undefined}
+                >
+                  {isWatchExpanded ? (
+                    <div className="relative w-full">
+                      {watchLanes.map((lane) => (
+                        <div
+                          key={lane.id}
+                          className="relative h-5 border-b border-[#1A1E27] last:border-b-0"
+                        >
+                          {/* Translucent Left Track Label */}
+                          <div className="absolute left-1.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none flex items-center gap-1 px-1.5 py-0.5 bg-[#0D0F13]/85 border border-[#252A35]/80 rounded-[2px] max-w-[130px]">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: lane.color }}
+                            />
+                            <span className="text-[9px] font-medium text-[#E6EAF2] truncate leading-none">
+                              {lane.name}
+                            </span>
+                          </div>
+
+                          {/* Lane Cue Clips */}
+                          {lane.cues.map((cue) => {
+                            const leftPct = Math.max(0, Math.min(100, (cue.startTime / safeDuration) * 100));
+                            const widthPct = Math.max(
+                              0.35,
+                              Math.min(100 - leftPct, ((cue.endTime - cue.startTime) / safeDuration) * 100)
+                            );
+                            const ch = charMap.get(cue.characterId);
+                            const clipColor =
+                              watchGroupBy === 'actor' ? lane.color : ch?.color || lane.color;
+                            const hasTake = cue.takes.length > 0 || cue.status !== 'pending';
+                            return (
+                              <div
+                                key={cue.id}
+                                className="absolute top-0.5 bottom-0.5 rounded-[2px] flex items-center px-1 overflow-hidden pointer-events-none"
+                                style={{
+                                  left: `${leftPct}%`,
+                                  width: `${widthPct}%`,
+                                  backgroundColor: `${clipColor}B3`,
+                                  border: `1px solid ${clipColor}`,
+                                }}
+                              >
+                                {widthPct >= 2.8 && (
+                                  <span className="text-[9px] font-medium text-white truncate leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]">
+                                    {hasTake ? '● ' : ''}
+                                    {watchGroupBy === 'actor' && ch?.name ? `${ch.name}: ` : ''}
+                                    {cue.text}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+
+                      {/* Hover Ghost Sweep across all lanes */}
+                      {hoverTime !== null && (
+                        <div
+                          className="absolute inset-y-0 left-0 bg-white/10 pointer-events-none"
+                          style={{ width: `${hoverPercent}%` }}
+                        />
+                      )}
+
+                      {/* Played Progress Sweep across all lanes */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-[#F59E0B]/15 border-r-2 border-[#F59E0B] pointer-events-none z-20"
+                        style={{ width: `${progressPercent}%` }}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      {/* Compact Single-Rail Cue Markers */}
+                      {cues.map((cue) => {
+                        const leftPct = Math.max(0, Math.min(100, (cue.startTime / safeDuration) * 100));
+                        const widthPct = Math.max(
+                          0.35,
+                          Math.min(100 - leftPct, ((cue.endTime - cue.startTime) / safeDuration) * 100)
+                        );
+                        const cueChar = charMap.get(cue.characterId);
+                        const actor = cueChar?.actorId ? actorMap.get(cueChar.actorId) : null;
+                        const color =
+                          watchGroupBy === 'actor' && actor
+                            ? actor.color
+                            : cueChar?.color || '#9BA4B5';
+                        return (
+                          <div
+                            key={cue.id}
+                            className="absolute inset-y-0 opacity-45 pointer-events-none"
+                            style={{
+                              left: `${leftPct}%`,
+                              width: `${widthPct}%`,
+                              backgroundColor: color,
+                            }}
+                          />
+                        );
+                      })}
+
+                      {/* Hover Ghost Fill */}
+                      {hoverTime !== null && (
+                        <div
+                          className="absolute inset-y-0 left-0 bg-white/15 pointer-events-none"
+                          style={{ width: `${hoverPercent}%` }}
+                        />
+                      )}
+
+                      {/* Played Progress Fill */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-[#F59E0B] pointer-events-none"
+                        style={{ width: `${progressPercent}%` }}
+                      />
+                    </>
+                  )}
+                </div>
+
+                {/* Scrub Thumb */}
+                <div
+                  className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 bg-[#F59E0B] border border-[#0D0F13] shadow transition-all pointer-events-none z-30 ${
+                    isWatchExpanded
+                      ? 'w-1.5 rounded-[1px] scale-100'
+                      : 'w-2.5 h-2.5 rounded-full scale-90 group-hover/scrub:scale-115'
+                  }`}
                   style={{
-                    left: `${leftPct}%`,
-                    width: `${widthPct}%`,
-                    backgroundColor: color,
+                    left: `${progressPercent}%`,
+                    ...(isWatchExpanded ? { height: `${expandedRailHeight + 4}px` } : {}),
                   }}
                 />
-              );
-            })}
-
-            {/* Hover Ghost Fill */}
-            {hoverTime !== null && (
-              <div
-                className="absolute inset-y-0 left-0 bg-white/15 pointer-events-none"
-                style={{ width: `${hoverPercent}%` }}
-              />
-            )}
-
-            {/* Played Progress Fill */}
-            <div
-              className="absolute inset-y-0 left-0 bg-[#F59E0B] pointer-events-none"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-
-          {/* Scrub Thumb */}
-          <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#F59E0B] border border-[#0D0F13] shadow transition-transform scale-90 group-hover/scrub:scale-115 pointer-events-none"
-            style={{ left: `${progressPercent}%` }}
-          />
-        </div>
+              </div>
+            </>
+          );
+        })()}
       </div>
 
       {/* Studio Transport & Audio Mix Bar */}

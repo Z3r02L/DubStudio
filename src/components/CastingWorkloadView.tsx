@@ -17,8 +17,10 @@ import {
   CueLine,
   STUDIO_TRACK_COLORS,
   VoiceActor,
+  VoiceGender,
 } from '../types/studio';
 import { formatShortDuration, formatTimecode } from '../utils/subtitles';
+import { inferActorGender, inferCharacterGender } from '../utils/workload';
 
 interface CastingWorkloadViewProps {
   compact?: boolean;
@@ -30,16 +32,48 @@ interface CastingWorkloadViewProps {
   unassignedCueCount: number;
   onAssignActor: (characterId: string, actorId: string | null) => void;
   onCycleCharacterColor: (characterId: string) => void;
-  onAddCharacter: (name: string, note: string) => void;
+  onUpdateCharacter: (
+    characterId: string,
+    patch: Partial<Pick<Character, 'gender'>>
+  ) => void;
+  onAddCharacter: (name: string, note: string, gender?: VoiceGender) => void;
   onDeleteCharacter: (characterId: string) => void;
-  onAddActor: (name: string, voiceType: string) => void;
+  onAddActor: (name: string, voiceType: string, gender?: VoiceGender) => void;
   onUpdateActor: (
     actorId: string,
-    patch: Partial<Pick<VoiceActor, 'name' | 'voiceType' | 'color'>>
+    patch: Partial<Pick<VoiceActor, 'name' | 'voiceType' | 'color' | 'gender'>>
   ) => void;
   onDeleteActor: (actorId: string) => void;
   onAutoBalanceCast: () => void;
   onJumpToTime: (timeSec: number) => void;
+}
+
+const GENDER_CYCLE: VoiceGender[] = ['male', 'female', 'neutral'];
+
+function nextGender(current: VoiceGender): VoiceGender {
+  return GENDER_CYCLE[(GENDER_CYCLE.indexOf(current) + 1) % GENDER_CYCLE.length];
+}
+
+function genderMeta(g: VoiceGender) {
+  if (g === 'male') {
+    return {
+      short: 'М',
+      label: 'Мужской',
+      cls: 'text-sky-400 border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20',
+    };
+  }
+  if (g === 'female') {
+    return {
+      short: 'Ж',
+      label: 'Женский',
+      cls: 'text-pink-400 border-pink-500/40 bg-pink-500/10 hover:bg-pink-500/20',
+    };
+  }
+  return {
+    short: 'Уни',
+    label: 'Любой / нейтральный',
+    cls: 'text-[#9BA4B5] border-[#323948] bg-[#0D0F13] hover:text-[#E6EAF2]',
+  };
 }
 
 export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
@@ -52,6 +86,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
   unassignedCueCount,
   onAssignActor,
   onCycleCharacterColor,
+  onUpdateCharacter,
   onAddCharacter,
   onDeleteCharacter,
   onAddActor,
@@ -62,30 +97,39 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
 }) => {
   const [newCharName, setNewCharName] = useState('');
   const [newCharNote, setNewCharNote] = useState('');
+  const [newCharGender, setNewCharGender] = useState<VoiceGender | undefined>(undefined);
   const [newActorName, setNewActorName] = useState('');
   const [newActorVoice, setNewActorVoice] = useState('');
+  const [newActorGender, setNewActorGender] = useState<VoiceGender | undefined>(undefined);
   const [showAddChar, setShowAddChar] = useState(false);
   const [showAddActor, setShowAddActor] = useState(false);
   const [editingActorId, setEditingActorId] = useState<string | null>(null);
   const [editActorName, setEditActorName] = useState('');
   const [editActorVoice, setEditActorVoice] = useState('');
   const [editActorColor, setEditActorColor] = useState<string>(STUDIO_TRACK_COLORS[0]);
+  const [editActorGender, setEditActorGender] = useState<VoiceGender>('neutral');
 
   const handleCreateChar = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCharName.trim()) return;
-    onAddCharacter(newCharName.trim(), newCharNote.trim());
+    onAddCharacter(newCharName.trim(), newCharNote.trim(), newCharGender);
     setNewCharName('');
     setNewCharNote('');
+    setNewCharGender(undefined);
     setShowAddChar(false);
   };
 
   const handleCreateActor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newActorName.trim()) return;
-    onAddActor(newActorName.trim(), newActorVoice.trim() || 'Универсальный тембр');
+    onAddActor(
+      newActorName.trim(),
+      newActorVoice.trim() || 'Универсальный тембр',
+      newActorGender
+    );
     setNewActorName('');
     setNewActorVoice('');
+    setNewActorGender(undefined);
     setShowAddActor(false);
   };
 
@@ -94,6 +138,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
     setEditActorName(actor.name);
     setEditActorVoice(actor.voiceType);
     setEditActorColor(actor.color || STUDIO_TRACK_COLORS[0]);
+    setEditActorGender(inferActorGender(actor));
   };
 
   const handleSaveActorEdit = (e: React.FormEvent) => {
@@ -103,6 +148,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
       name: editActorName.trim(),
       voiceType: editActorVoice.trim() || 'Универсальный тембр',
       color: editActorColor,
+      gender: editActorGender,
     });
     setEditingActorId(null);
   };
@@ -138,7 +184,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
               type="button"
               onClick={onAutoBalanceCast}
               className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1B1F28] border border-[#323948] hover:border-amber-500/70 text-amber-400 text-[11px] font-medium rounded transition-colors whitespace-nowrap"
-              title="Автоматически распределить свободные роли с минимальными конфликтами"
+              title="Умное авто-распределение ролей по мужским/женским голосам, конфликтам и нагрузке"
             >
               <Wand2 className="w-3.5 h-3.5" />
               <span>Авто-баланс</span>
@@ -157,7 +203,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
         {showAddChar && (
           <form
             onSubmit={handleCreateChar}
-            className="flex flex-wrap gap-2 p-3 bg-[#0D0F13] border border-[#252A35] rounded"
+            className="flex flex-wrap items-center gap-2 p-3 bg-[#0D0F13] border border-[#252A35] rounded"
           >
             <input
               type="text"
@@ -173,6 +219,28 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
               placeholder="Характер / тембр..."
               className="flex-1 min-w-[130px] bg-[#14171D] border border-[#323948] rounded px-2.5 py-1.5 text-xs text-[#E6EAF2] focus:outline-none focus:border-amber-500"
             />
+            <div className="flex items-center rounded border border-[#323948] overflow-hidden text-[11px] shrink-0">
+              {(
+                [
+                  { id: undefined, label: 'Авто' },
+                  { id: 'male' as const, label: 'М' },
+                  { id: 'female' as const, label: 'Ж' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setNewCharGender(opt.id)}
+                  className={`px-2 py-1.5 transition-colors whitespace-nowrap ${
+                    newCharGender === opt.id
+                      ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                      : 'bg-[#14171D] text-[#9BA4B5] hover:text-[#E6EAF2]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <button
               type="submit"
               className="px-3 py-1.5 bg-amber-500 text-[#0D0F13] font-semibold text-xs rounded hover:bg-amber-400"
@@ -187,6 +255,8 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
           <div className="divide-y divide-[#252A35]/70">
             {characters.map((char) => {
               const stats = getCharStats(char.id);
+              const resolvedGender = inferCharacterGender(char, cues);
+              const gm = genderMeta(resolvedGender);
               return (
                 <div
                   key={char.id}
@@ -219,6 +289,17 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateCharacter(char.id, { gender: nextGender(resolvedGender) })
+                      }
+                      className={`px-1.5 py-1 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${gm.cls}`}
+                      title={`Пол роли: ${gm.label}${char.gender ? '' : ' (определён автоматически)'}. Нажмите для смены`}
+                    >
+                      {gm.short}
+                    </button>
+
                     <select
                       value={char.actorId || ''}
                       onChange={(e) => onAssignActor(char.id, e.target.value || null)}
@@ -229,11 +310,15 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                       }`}
                     >
                       <option value="">Не назначен</option>
-                      {actors.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
+                      {actors.map((a) => {
+                        const ag = inferActorGender(a);
+                        const tag = ag === 'male' ? 'М' : ag === 'female' ? 'Ж' : 'Уни';
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({tag})
+                          </option>
+                        );
+                      })}
                     </select>
 
                     {characters.length > 1 && (
@@ -280,7 +365,7 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
           {showAddActor && (
             <form
               onSubmit={handleCreateActor}
-              className="flex flex-wrap gap-2 p-3 bg-[#0D0F13] border border-[#252A35] rounded"
+              className="flex flex-wrap items-center gap-2 p-3 bg-[#0D0F13] border border-[#252A35] rounded"
             >
               <input
                 type="text"
@@ -296,6 +381,28 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                 placeholder="Голос (баритон, сопрано)..."
                 className="flex-1 min-w-[120px] bg-[#14171D] border border-[#323948] rounded px-2.5 py-1.5 text-xs text-[#E6EAF2] focus:outline-none focus:border-amber-500"
               />
+              <div className="flex items-center rounded border border-[#323948] overflow-hidden text-[11px] shrink-0">
+                {(
+                  [
+                    { id: undefined, label: 'Авто' },
+                    { id: 'male' as const, label: 'М' },
+                    { id: 'female' as const, label: 'Ж' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setNewActorGender(opt.id)}
+                    className={`px-2 py-1.5 transition-colors whitespace-nowrap ${
+                      newActorGender === opt.id
+                        ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                        : 'bg-[#14171D] text-[#9BA4B5] hover:text-[#E6EAF2]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
                 type="submit"
                 className="px-3 py-1.5 bg-amber-500 text-[#0D0F13] font-semibold text-xs rounded hover:bg-amber-400"
@@ -325,6 +432,8 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                       : 'text-emerald-400';
 
               const isEditing = editingActorId === w.actor.id;
+              const actorGender = inferActorGender(w.actor);
+              const agm = genderMeta(actorGender);
 
               return (
                 <div key={w.actor.id} className="p-3 space-y-2">
@@ -355,21 +464,45 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          {STUDIO_TRACK_COLORS.map((color) => (
-                            <button
-                              key={color}
-                              type="button"
-                              onClick={() => setEditActorColor(color)}
-                              className={`w-4 h-4 rounded-[2px] transition-transform ${
-                                editActorColor === color
-                                  ? 'ring-2 ring-white scale-110'
-                                  : 'opacity-70 hover:opacity-100'
-                              }`}
-                              style={{ backgroundColor: color }}
-                              title="Выбрать цвет актёра"
-                            />
-                          ))}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center rounded border border-[#323948] overflow-hidden text-[11px]">
+                            {(
+                              [
+                                { id: 'male' as const, label: 'М' },
+                                { id: 'female' as const, label: 'Ж' },
+                                { id: 'neutral' as const, label: 'Уни' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setEditActorGender(opt.id)}
+                                className={`px-2 py-1 transition-colors whitespace-nowrap ${
+                                  editActorGender === opt.id
+                                    ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                                    : 'bg-[#14171D] text-[#9BA4B5] hover:text-[#E6EAF2]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {STUDIO_TRACK_COLORS.map((color) => (
+                              <button
+                                key={color}
+                                type="button"
+                                onClick={() => setEditActorColor(color)}
+                                className={`w-4 h-4 rounded-[2px] transition-transform ${
+                                  editActorColor === color
+                                    ? 'ring-2 ring-white scale-110'
+                                    : 'opacity-70 hover:opacity-100'
+                                }`}
+                                style={{ backgroundColor: color }}
+                                title="Выбрать цвет актёра"
+                              />
+                            ))}
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -402,6 +535,16 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = ({
                           <span className="text-xs font-semibold text-[#E6EAF2] truncate">
                             {w.actor.name}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateActor(w.actor.id, { gender: nextGender(actorGender) })
+                            }
+                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${agm.cls}`}
+                            title={`Голос: ${agm.label}. Нажмите для переключения М / Ж / Уни`}
+                          >
+                            {agm.short}
+                          </button>
                         </div>
                         <div className="text-[11px] text-[#6C7486] mt-0.5 truncate">
                           {w.actor.voiceType} · {statusText}

@@ -352,11 +352,20 @@ function formatAssTime(seconds: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
+function hexToAssTagColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  const r = (clean.slice(0, 2) || 'FF').toUpperCase();
+  const g = (clean.slice(2, 4) || 'FF').toUpperCase();
+  const b = (clean.slice(4, 6) || 'FF').toUpperCase();
+  return `&H${b}${g}${r}&`;
+}
+
 export function exportToAss(
   title: string,
   cues: CueLine[],
   characters: Character[],
-  style: SubtitleStyle
+  style: SubtitleStyle,
+  actors: VoiceActor[] = []
 ): string {
   const fontMatch = SUBTITLE_FONT_OPTIONS.find((f) => f.value === style.fontFamily);
   const fontName = fontMatch ? fontMatch.assName : 'Manrope';
@@ -378,6 +387,9 @@ export function exportToAss(
   const marginV = Math.round((style.bottomOffset / 100) * 1080);
 
   const charMap = new Map(characters.map((c) => [c.id, c]));
+  const actorMap = new Map(actors.map((a) => [a.id, a]));
+  const useActorColor = style.textColorFromActor ?? true;
+  const useActorShadowColor = (style.shadowColorFromActor ?? false) && style.bgMode === 'none';
   const sorted = [...cues].sort((a, b) => a.startTime - b.startTime);
 
   const header = `[Script Info]
@@ -395,9 +407,17 @@ Style: Default,${fontName},${fontSize},${primaryColor},&H000000FF,${outlineColor
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
 
   const dialogueRows = sorted.map((cue) => {
-    const speaker = (charMap.get(cue.characterId)?.name || 'Unknown').replace(/,/g, ' ');
+    const ch = charMap.get(cue.characterId);
+    const actor = ch?.actorId ? actorMap.get(ch.actorId) : undefined;
+    const speaker = (ch?.name || 'Unknown').replace(/,/g, ' ');
     const safeText = cue.text.replace(/\n/g, '\\N');
-    return `Dialogue: 0,${formatAssTime(cue.startTime)},${formatAssTime(cue.endTime)},Default,${speaker},0,0,0,,${safeText}`;
+    const tags: string[] = [];
+    if (actor) {
+      if (useActorColor) tags.push(`\\1c${hexToAssTagColor(actor.color)}`);
+      if (useActorShadowColor) tags.push(`\\4c${hexToAssTagColor(actor.color)}`);
+    }
+    const tagPrefix = tags.length > 0 ? `{${tags.join('')}}` : '';
+    return `Dialogue: 0,${formatAssTime(cue.startTime)},${formatAssTime(cue.endTime)},Default,${speaker},0,0,0,,${tagPrefix}${safeText}`;
   });
 
   return `${header}\n${dialogueRows.join('\n')}\n`;

@@ -245,6 +245,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
       recorder.start(250);
       const startedAt = performance.now();
       const charMap = new Map(project.characters.map((c) => [c.id, c]));
+      const actorMap = new Map(project.actors.map((a) => [a.id, a]));
       const style = project.subtitleStyle;
 
       await new Promise<void>((resolve) => {
@@ -275,6 +276,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
           const activeCue = project.cues.find((c) => elapsed >= c.startTime && elapsed <= c.endTime);
           if (activeCue) {
             const ch = charMap.get(activeCue.characterId);
+            const actor = ch?.actorId ? actorMap.get(ch.actorId) : undefined;
             const yBase = canvas.height * (1 - style.bottomOffset / 100);
             const fontPx = Math.round(style.fontSize * 1.15);
             ctx.font = `${style.fontWeight} ${fontPx}px ${style.fontFamily}`;
@@ -308,16 +310,27 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
 
             if (style.showSpeakerName && ch) {
               ctx.font = `600 ${Math.round(fontPx * 0.55)}px ${style.fontFamily}`;
-              ctx.fillStyle = style.speakerColorFromTrack ? ch.color : '#E6EAF2';
+              ctx.fillStyle = style.speakerColorFromTrack ? actor?.color || ch.color : '#E6EAF2';
               ctx.fillText(ch.name, xAnchor, yBase - totalH - style.bgPaddingY - 8);
               ctx.font = `${style.fontWeight} ${fontPx}px ${style.fontFamily}`;
             }
 
+            const cueTextColor =
+              (style.textColorFromActor ?? true) && actor ? actor.color : style.textColor;
+            const useActorShadow = (style.shadowColorFromActor ?? false) && Boolean(actor);
+            const cueShadowColor = useActorShadow && actor ? actor.color : style.shadowColor;
+            const cueShadowBlur = useActorShadow
+              ? Math.max(style.shadowBlur, (style.outlineEnabled ? style.outlineWidth * 2 : 0) + 8)
+              : style.shadowBlur;
+
             lines.forEach((line, idx) => {
               const ly = yBase - (lines.length - 1 - idx) * lineH;
               if (style.shadowEnabled) {
-                ctx.shadowColor = hexToRgba(style.shadowColor, style.shadowOpacity);
-                ctx.shadowBlur = style.shadowBlur;
+                ctx.shadowColor = hexToRgba(
+                  cueShadowColor,
+                  useActorShadow ? Math.max(0.75, style.shadowOpacity) : style.shadowOpacity
+                );
+                ctx.shadowBlur = cueShadowBlur;
                 ctx.shadowOffsetX = style.shadowOffsetX;
                 ctx.shadowOffsetY = style.shadowOffsetY;
               } else {
@@ -330,7 +343,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                 ctx.lineJoin = 'round';
                 ctx.strokeText(line, xAnchor, ly);
               }
-              ctx.fillStyle = style.textColor;
+              ctx.fillStyle = cueTextColor;
               ctx.fillText(line, xAnchor, ly);
             });
             ctx.shadowColor = 'transparent';
@@ -401,7 +414,8 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                     project.meta.titleRu || project.meta.titleEn,
                     project.cues,
                     project.characters,
-                    project.subtitleStyle
+                    project.subtitleStyle,
+                    project.actors
                   );
                   triggerFileDownload(ass, `${safeSlug}.ass`, 'text/plain;charset=utf-8');
                   onNotify('Файл .ass со стилями шрифта, тени и подложки скачан.');
