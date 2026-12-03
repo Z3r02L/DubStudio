@@ -1,0 +1,6 @@
+{
+  "name": "DubDesk Studio",
+  "description": "Студия озвучивания аниме, сериалов и фильмов: онлайн-субтитры RU/EN, гибкий редактор стилей текста, цветной таймлайн персонажей, балансировка нагрузки актёров и многодорожечная запись из Discord.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

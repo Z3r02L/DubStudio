@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #0D0F13;
+  --bg-surface: #14171D;
+  --bg-elevated: #1B1F28;
+  --bg-hover: #222733;
+  --border-hairline: #252A35;
+  --border-strong: #323948;
+  --text-primary: #E6EAF2;
+  --text-secondary: #9BA4B5;
+  --text-muted: #6C7486;
+  --accent-amber: #F59E0B;
+  --accent-record: #DC2626;
+  --accent-ready: #16A34A;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+    letter-spacing: 0.005em;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Plus Jakarta Sans', 'Manrope', sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Studio slim scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2A303D #0D0F13;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #0D0F13;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #2A303D;
+  border-radius: 4px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #3B4354;
+}
+
+/* Precision studio range sliders */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #252A35;
+  border-radius: 2px;
+  outline: none;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #F59E0B;
+  cursor: pointer;
+  border: 1px solid #0D0F13;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type='range'].studio-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #F59E0B;
+  cursor: pointer;
+  border: 1px solid #0D0F13;
+}
