@@ -135,6 +135,19 @@ export const EpisodeDetailsPane: React.FC<EpisodeDetailsPaneProps> = ({
                   <span className="font-mono-tabular text-[#6C7486]">{details.item.imdbId}</span>
                 </>
               )}
+              {details.item.anidbId && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={`https://anidb.net/anime/${details.item.anidbId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono-tabular text-[#6C7486] hover:text-amber-400 transition-colors"
+                  >
+                    AniDB #{details.item.anidbId}
+                  </a>
+                </>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#9BA4B5] pt-1">
               <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />

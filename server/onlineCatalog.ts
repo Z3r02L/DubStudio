@@ -6,6 +6,7 @@
 export type {
   CatalogItem,
   CatalogCharacter,
+  CharacterSearchResult,
   CatalogEpisode,
   OnlineSubtitleTrack,
   OnlineVideoSource,
@@ -22,6 +23,8 @@ export {
   getAnilibriaDetails,
   getImdbDetails,
 } from './catalog/catalogDetails.ts';
+
+export { searchOnlineCharacters } from './catalog/anidbCharacters.ts';
 
 export { searchOnlineSubtitles } from './catalog/subtitles.ts';
 

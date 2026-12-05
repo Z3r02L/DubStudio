@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, Wand2, Sparkles, Search, X } from 'lucide-react';
+import { Globe, Plus, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import { Character, CueLine, VoiceActor, VoiceGender } from '../../types/studio';
 import { formatShortDuration } from '../../utils/subtitles';
 import { inferActorGender, inferCharacterGender } from '../../utils/workload';
+import { AnidbCharacterSearchPanel } from './AnidbCharacterSearchPanel';
 
 export const GENDER_CYCLE: VoiceGender[] = ['male', 'female', 'neutral'];
 
@@ -34,6 +35,8 @@ export function genderMeta(g: VoiceGender) {
 
 interface RoleAssignmentListProps {
   compact: boolean;
+  malId?: number;
+  anidbId?: number;
   characters: Character[];
   actors: VoiceActor[];
   cues: CueLine[];
@@ -41,7 +44,12 @@ interface RoleAssignmentListProps {
   onAssignActor: (characterId: string, actorId: string | null) => void;
   onCycleCharacterColor: (characterId: string) => void;
   onUpdateCharacter: (characterId: string, patch: Partial<Pick<Character, 'gender'>>) => void;
-  onAddCharacter: (name: string, note: string, gender?: VoiceGender) => void;
+  onAddCharacter: (
+    name: string,
+    note: string,
+    gender?: VoiceGender,
+    extra?: { role?: 'Main' | 'Supporting'; avatar?: string; aliases?: string[] }
+  ) => void;
   onDeleteCharacter: (characterId: string) => void;
   onAutoBalanceCast: () => void;
   onAutoClassifyGenders?: () => void;
@@ -49,6 +57,8 @@ interface RoleAssignmentListProps {
 
 export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
   compact,
+  malId,
+  anidbId,
   characters,
   actors,
   cues,
@@ -65,6 +75,7 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
   const [newCharNote, setNewCharNote] = useState('');
   const [newCharGender, setNewCharGender] = useState<VoiceGender | undefined>(undefined);
   const [showAddChar, setShowAddChar] = useState(false);
+  const [showAnidbSearch, setShowAnidbSearch] = useState(false);
   const [groupByGender, setGroupByGender] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -77,6 +88,15 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
     setNewCharGender(undefined);
     setShowAddChar(false);
   };
+
+  const existingCharNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of characters) {
+      set.add(c.name.trim().toLowerCase());
+      for (const a of c.aliases || []) set.add(a.trim().toLowerCase());
+    }
+    return set;
+  }, [characters]);
 
   const charStatsMap = useMemo(() => {
     const map = new Map<string, { count: number; sec: number }>();
@@ -93,6 +113,26 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
     return map;
   }, [cues]);
 
+  // Precompute actor gender labels once instead of O(characters * actors) per render
+  const actorOptions = useMemo(
+    () =>
+      actors.map((a) => {
+        const ag = inferActorGender(a);
+        const tag = ag === 'male' ? 'М' : ag === 'female' ? 'Ж' : 'Уни';
+        return { id: a.id, label: `${a.name} (${tag})` };
+      }),
+    [actors]
+  );
+
+  // Precompute character genders once instead of re-running regex heuristics inside render loops
+  const charGenderMap = useMemo(() => {
+    const map = new Map<string, VoiceGender>();
+    for (const ch of characters) {
+      map.set(ch.id, inferCharacterGender(ch, cues));
+    }
+    return map;
+  }, [characters, cues]);
+
   const filteredCharacters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return characters;
@@ -102,11 +142,11 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
   const characterGenderGroups = useMemo(() => {
     const groups: Record<VoiceGender, Character[]> = { male: [], female: [], neutral: [] };
     for (const ch of filteredCharacters) {
-      const g = inferCharacterGender(ch, cues);
+      const g = charGenderMap.get(ch.id) || 'neutral';
       groups[g].push(ch);
     }
     return groups;
-  }, [filteredCharacters, cues]);
+  }, [filteredCharacters, charGenderMap]);
 
   const sections = groupByGender
     ? (
@@ -194,7 +234,27 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setShowAddChar((v) => !v)}
+            onClick={() => {
+              const next = !showAnidbSearch;
+              setShowAnidbSearch(next);
+              if (next) setShowAddChar(false);
+            }}
+            className={`flex items-center gap-1 px-2.5 py-1.5 border text-[11px] rounded transition-colors whitespace-nowrap ${
+              showAnidbSearch
+                ? 'bg-[#252A35] border-amber-500/60 text-amber-300'
+                : 'bg-[#1B1F28] border-[#252A35] hover:border-amber-500/50 hover:text-[#E6EAF2] text-[#9BA4B5]'
+            }`}
+            title="Найти и добавить персонажей из AniDB"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>AniDB</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddChar((v) => !v);
+              setShowAnidbSearch(false);
+            }}
             className="flex items-center gap-1 px-2.5 py-1.5 bg-[#1B1F28] border border-[#252A35] hover:text-[#E6EAF2] text-[#9BA4B5] text-[11px] rounded transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -224,6 +284,15 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
             </button>
           )}
         </div>
+      )}
+
+      {showAnidbSearch && (
+        <AnidbCharacterSearchPanel
+          malId={malId}
+          anidbId={anidbId}
+          existingCharNames={existingCharNames}
+          onAddCharacter={onAddCharacter}
+        />
       )}
 
       {showAddChar && (
@@ -293,7 +362,7 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
               )}
               {section.items.map((char) => {
                 const stats = charStatsMap.get(char.id) || { count: 0, sec: 0 };
-                const resolvedGender = inferCharacterGender(char, cues);
+                const resolvedGender = charGenderMap.get(char.id) || 'neutral';
                 const gm = genderMeta(resolvedGender);
                 return (
                   <div
@@ -351,15 +420,11 @@ export const RoleAssignmentList: React.FC<RoleAssignmentListProps> = ({
                         }`}
                       >
                         <option value="">Не назначен</option>
-                        {actors.map((a) => {
-                          const ag = inferActorGender(a);
-                          const tag = ag === 'male' ? 'М' : ag === 'female' ? 'Ж' : 'Уни';
-                          return (
-                            <option key={a.id} value={a.id}>
-                              {a.name} ({tag})
-                            </option>
-                          );
-                        })}
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
                       </select>
 
                       {characters.length > 1 && (

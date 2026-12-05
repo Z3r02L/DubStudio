@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef } from 'react';
 import {
   CatalogCharacter,
   CatalogItem,
-  Character,
-  CueLine,
   DubProject,
   OnlineAudioTrack,
   OnlineVideoSource,
@@ -13,15 +11,12 @@ import {
 import { buildCuesFromParsedSubtitles, parseSubtitleFile } from '../utils/subtitles';
 import { autoClassifyCharactersGender, smartAutoBalanceCast } from '../utils/workload';
 import { decodeAudioBlobMeta, saveAudioBlob } from '../utils/audioDb';
-import {
-  DetectedSpeechSegment,
-  decodeMediaBlobToAudioBuffer,
-  detectSpeechTimingsVad,
-  encodeMonoWavSlice,
-  extractWaveformPeaksFromBuffer,
-  fetchMediaBlobWithProgress,
-} from '../utils/speechExtractor';
+import { DetectedSpeechSegment, detectSpeechTimingsVad } from '../utils/speechExtractor';
 import { parseCustomVideoUrl } from '../utils/projectStorage';
+import {
+  buildExtractedCuesProjectPatch,
+  fetchAndPrepareOnlineAudio,
+} from '../utils/projectMediaHelpers';
 import { mapCatalogCharacters, useStartupHydration } from './useStartupHydration';
 import type { ExtractedAudioPayload } from '../components/AudioTimingsModal';
 
@@ -314,75 +309,9 @@ export function useProjectMedia({
         ? { id: `cue-ext-${now}-0`, startTime: segments[0].startTime }
         : null;
 
-      setProject((prev) => {
-        // Clone character objects so gender patching never mutates previous state
-        const updatedChars: Character[] = prev.characters.map((c) => ({ ...c }));
-        const findOrCreateChar = (
-          speakerName: string,
-          gender?: 'male' | 'female' | 'neutral'
-        ): string => {
-          const clean = speakerName.trim() || 'Голос 1';
-          const existing = updatedChars.find(
-            (c) =>
-              c.name.toLowerCase() === clean.toLowerCase() ||
-              (c.aliases || []).some((a) => a.toLowerCase() === clean.toLowerCase())
-          );
-          if (existing) {
-            if (!existing.gender && gender && gender !== 'neutral') {
-              existing.gender = gender;
-            }
-            return existing.id;
-          }
-
-          const newId = `char-ext-${now}-${updatedChars.length}`;
-          updatedChars.push({
-            id: newId,
-            name: clean,
-            role: updatedChars.length < 3 ? 'Main' : 'Supporting',
-            gender: gender && gender !== 'neutral' ? gender : undefined,
-            color: STUDIO_TRACK_COLORS[updatedChars.length % STUDIO_TRACK_COLORS.length],
-            actorId: null,
-            muted: false,
-            solo: false,
-          });
-          return newId;
-        };
-
-        const newCues: CueLine[] = segments.map((seg, idx) => ({
-          id: `cue-ext-${now}-${idx}`,
-          characterId: findOrCreateChar(seg.speaker, seg.gender),
-          startTime: seg.startTime,
-          endTime: seg.endTime,
-          text: seg.text,
-          status: 'pending',
-          takes: [],
-        }));
-
-        const combinedCues =
-          mode === 'replace'
-            ? newCues
-            : [...prev.cues, ...newCues].sort((a, b) => a.startTime - b.startTime);
-
-        const classifiedChars = autoClassifyCharactersGender(updatedChars, combinedCues).characters;
-        const balancedChars =
-          prev.actors.length > 0
-            ? smartAutoBalanceCast(combinedCues, classifiedChars, prev.actors).characters
-            : classifiedChars;
-
-        const maxEnd = Math.max(
-          prev.durationSec,
-          mountedTrack ? Math.ceil(mountedTrack.durationSec + 2) : 0,
-          ...combinedCues.map((c) => Math.ceil(c.endTime + 3))
-        );
-
-        return {
-          ...prev,
-          characters: balancedChars,
-          cues: combinedCues,
-          audioTracks: mountedTrack ? [...prev.audioTracks, mountedTrack] : prev.audioTracks,
-          durationSec: maxEnd,
-        };
-      });
+      setProject((prev) =>
+        buildExtractedCuesProjectPatch(prev, segments, mode, mountedTrack, now)
+      );
 
       if (firstCreatedCue) {
         setSelectedCueId(firstCreatedCue.id);
@@ -428,28 +357,14 @@ export function useProjectMedia({
           ? smartAutoBalanceCast(built.cues, classified.characters, cur.actors).characters
           : classified.characters;
 
-      let nextVideoUrl: string | null = null;
-      let nextVideoKind: 'hls' | 'mp4' | 'youtube' | 'local' | null = null;
-      let nextVideoLabel: string | undefined;
-      let videoDuration = 0;
-
-      if (payload.customVideoUrl?.trim()) {
-        const parsed = parseCustomVideoUrl(payload.customVideoUrl);
-        nextVideoUrl = parsed.url;
-        nextVideoKind = parsed.kind;
-        nextVideoLabel = parsed.label;
-      } else if (payload.selectedVideo) {
-        nextVideoUrl = payload.selectedVideo.url;
-        nextVideoKind = payload.selectedVideo.kind;
-        nextVideoLabel = payload.selectedVideo.label;
-        videoDuration = payload.selectedVideo.durationSec || 0;
-      } else if (payload.onlineVideos.length > 0) {
-        const first = payload.onlineVideos[0];
-        nextVideoUrl = first.url;
-        nextVideoKind = first.kind;
-        nextVideoLabel = first.label;
-        videoDuration = first.durationSec || 0;
-      }
+      const chosenVideo = payload.selectedVideo || payload.onlineVideos[0] || null;
+      const customParsed = payload.customVideoUrl?.trim()
+        ? parseCustomVideoUrl(payload.customVideoUrl)
+        : null;
+      const nextVideoUrl = customParsed ? customParsed.url : chosenVideo?.url || null;
+      const nextVideoKind = customParsed ? customParsed.kind : chosenVideo?.kind || null;
+      const nextVideoLabel = customParsed ? customParsed.label : chosenVideo?.label;
+      const videoDuration = customParsed ? 0 : chosenVideo?.durationSec || 0;
 
       revokeLocalVideoUrl();
       setIsPlaying(false);
@@ -459,13 +374,14 @@ export function useProjectMedia({
           titleRu: payload.item.titleRu || payload.item.titleEn,
           titleEn: payload.item.titleEn,
           malId: payload.item.malId,
+          anidbId: payload.item.anidbId,
           imdbId: payload.item.imdbId,
           season: payload.season,
           episode: payload.episode,
           episodeTitle: payload.episodeTitle,
           poster: payload.item.poster,
           sourceLabel: nextVideoUrl
-            ? `Онлайн: ${payload.selectedVideo?.source || payload.onlineVideos[0]?.source || 'URL'}${primaryParsed.length > 0 ? ' + OpenSubtitles' : ' (Аудио/VAD)'}`
+            ? `Онлайн: ${chosenVideo?.source || 'URL'}${primaryParsed.length > 0 ? ' + OpenSubtitles' : ' (Аудио/VAD)'}`
             : 'Онлайн: AniLibria / Shikimori / OpenSubtitles',
           activeSubLang: payload.primaryLang || 'ru',
           secondarySubLang: payload.secondaryLang,
@@ -492,12 +408,8 @@ export function useProjectMedia({
         nextVideoUrl &&
         (nextVideoKind === 'mp4' || nextVideoKind === 'hls')
           ? {
-              id: `vid-auto-${Date.now()}`,
               url: nextVideoUrl,
               label: `Аудио из видео (${nextVideoLabel || payload.item.titleRu || payload.item.titleEn})`,
-              source: 'Извлечение из онлайн-видео',
-              lang: 'unknown' as const,
-              format: nextVideoKind === 'hls' ? 'HLS' : 'MP4',
               kind: 'video-audio' as const,
             }
           : null);
@@ -510,21 +422,7 @@ export function useProjectMedia({
         );
         void (async () => {
           try {
-            const blob = await fetchMediaBlobWithProgress(audioToPull.url);
-            const buffer = await decodeMediaBlobToAudioBuffer(blob);
-            const peaks = extractWaveformPeaksFromBuffer(buffer, 140);
-            const storableBlob =
-              audioToPull.kind === 'video-audio' || blob.size > 20 * 1024 * 1024
-                ? await encodeMonoWavSlice(buffer, 0, Math.min(buffer.duration, 30 * 60), 22050)
-                : blob;
-            const audioPayload: ExtractedAudioPayload = {
-              audioBlob: storableBlob,
-              audioLabel: audioToPull.label,
-              audioSource: audioToPull.kind === 'video-audio' ? 'video-extract' : 'online',
-              durationSec: Number(buffer.duration.toFixed(2)),
-              waveformPeaks: peaks,
-            };
-
+            const { buffer, audioPayload } = await fetchAndPrepareOnlineAudio(audioToPull);
             if (payload.autoExtractFromAudio) {
               const segments = await detectSpeechTimingsVad(buffer, {
                 sensitivity: 0.55,
@@ -536,12 +434,10 @@ export function useProjectMedia({
               });
               if (segments.length > 0) {
                 await handleApplyExtractedCues({ segments, mode: 'replace', audioPayload });
-              } else {
-                await handleMountExtractedAudioTrack(audioPayload);
+                return;
               }
-            } else {
-              await handleMountExtractedAudioTrack(audioPayload);
             }
+            await handleMountExtractedAudioTrack(audioPayload);
           } catch {
             notify(
               'Онлайн-аудиодорожку не удалось декодировать автоматически — откройте «Онлайн-аудио» на таймлайне для выбора другого потока.'

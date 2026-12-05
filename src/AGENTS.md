@@ -6,7 +6,7 @@ DubDesk Studio frontend React 19 SPA: video/subtitle dubbing workspace, multi-tr
 ## Ownership
 - `main.tsx`, `index.css`: React entry point and Tailwind v4 global styles.
 - `App.tsx`: Top-level workspace shell, project state orchestration, keyboard shortcuts, and lazy-loaded modal/tab coordination.
-- `types/studio.ts`: Core domain types (`DubProject`, `Character`, `VoiceActor`, `VoiceGender`, `CueLine`, `SubtitleStyle`, `SessionAudioTrack`, etc.) and fallback project factory.
+- `types/studio.ts`, `types/studioDefaults.ts`: Core domain types (`DubProject`, `Character`, `VoiceActor`, `VoiceGender`, `CueLine`, `SubtitleStyle`, `SessionAudioTrack`, etc.), built-in subtitle presets, and fallback project factory (re-exported via `types/studio.ts`).
 - `hooks/`: Reusable stateful domain hooks (`useDubPlayback.ts`, `useEditorControls.ts`, `useMicRecorder.ts`, `useDiscordSync.ts`, `useStudioHotkeys.ts`, `useProjectMedia.ts`, `useStartupHydration.ts`, `useProjectMutations.ts`).
 - `components/`: Interactive studio panels and modals.
 - `utils/`: Pure client engines, IndexedDB audio storage, subtitle parsers/exporters, speech VAD, project persistence, and casting workload logic.
@@ -24,5 +24,5 @@ DubDesk Studio frontend React 19 SPA: video/subtitle dubbing workspace, multi-tr
 - `npm run build` (`vite build`) and `npm run lint` (`tsc --noEmit`).
 
 ## Child DOX Index
-- `components/AGENTS.md`: Workspace panels, modals, and modular subcomponent groups (`video/`, `timeline/`, `audio/`, `catalog/`, `casting/`, `discord/`).
+- `components/AGENTS.md`: Workspace panels, modals, and modular subcomponent groups (`video/`, `timeline/`, `audio/`, `catalog/`, `casting/`, `discord/`, `subtitle/`).
 - `utils/AGENTS.md`: Pure domain logic, media export helpers, storage helpers, and assert-based self-checks.

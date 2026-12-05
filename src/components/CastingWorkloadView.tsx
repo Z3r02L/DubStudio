@@ -12,6 +12,8 @@ import { ActorWorkloadPanel } from './casting/ActorWorkloadPanel';
 
 interface CastingWorkloadViewProps {
   compact?: boolean;
+  malId?: number;
+  anidbId?: number;
   characters: Character[];
   actors: VoiceActor[];
   cues: CueLine[];
@@ -21,7 +23,12 @@ interface CastingWorkloadViewProps {
   onAssignActor: (characterId: string, actorId: string | null) => void;
   onCycleCharacterColor: (characterId: string) => void;
   onUpdateCharacter: (characterId: string, patch: Partial<Pick<Character, 'gender'>>) => void;
-  onAddCharacter: (name: string, note: string, gender?: VoiceGender) => void;
+  onAddCharacter: (
+    name: string,
+    note: string,
+    gender?: VoiceGender,
+    extra?: { role?: 'Main' | 'Supporting'; avatar?: string; aliases?: string[] }
+  ) => void;
   onDeleteCharacter: (characterId: string) => void;
   onAddActor: (name: string, voiceType: string, gender?: VoiceGender) => void;
   onUpdateActor: (
@@ -37,6 +44,8 @@ interface CastingWorkloadViewProps {
 export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = React.memo(
   ({
     compact = false,
+    malId,
+    anidbId,
     characters,
     actors,
     cues,
@@ -64,6 +73,8 @@ export const CastingWorkloadView: React.FC<CastingWorkloadViewProps> = React.mem
     >
       <RoleAssignmentList
         compact={compact}
+        malId={malId}
+        anidbId={anidbId}
         characters={characters}
         actors={actors}
         cues={cues}

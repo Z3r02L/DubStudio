@@ -5,6 +5,7 @@ import {
   DubProject,
   STUDIO_TRACK_COLORS,
   SessionAudioTrack,
+  SubtitleStyle,
   VoiceActor,
   VoiceGender,
 } from '../types/studio';
@@ -18,6 +19,7 @@ interface UseProjectMutationsParams {
   selectedCueRef: React.RefObject<CueLine | null>;
   setProject: React.Dispatch<React.SetStateAction<DubProject>>;
   setSelectedCueId: React.Dispatch<React.SetStateAction<string | null>>;
+  onOpenCueInspector: () => void;
   invalidateAudioBuffer: (blobId: string) => void;
   notify: (message: string) => void;
 }
@@ -28,6 +30,7 @@ export function useProjectMutations({
   selectedCueRef,
   setProject,
   setSelectedCueId,
+  onOpenCueInspector,
   invalidateAudioBuffer,
   notify,
 }: UseProjectMutationsParams) {
@@ -119,6 +122,50 @@ export function useProjectMutations({
     }));
   }, [setProject]);
 
+  const handleAssignCueCharacter = useCallback(
+    (cueId: string, characterId: string) => {
+      setProject((prev) => ({
+        ...prev,
+        cues: prev.cues.map((c) => (c.id === cueId ? { ...c, characterId } : c)),
+      }));
+    },
+    [setProject]
+  );
+
+  const handleAddCue = useCallback(() => {
+    const start = Number(currentTimeRef.current.toFixed(2));
+    const end = Number((start + 3.2).toFixed(2));
+    const firstCharId = latestProjectRef.current.characters[0]?.id || 'char-1';
+    const newCue: CueLine = {
+      id: `cue-${Date.now()}`,
+      characterId: firstCharId,
+      startTime: start,
+      endTime: end,
+      text: 'Новая реплика для озвучки',
+      status: 'pending',
+      takes: [],
+    };
+    setProject((prev) => ({
+      ...prev,
+      durationSec: Math.max(prev.durationSec, Math.ceil(end + 3)),
+      cues: [...prev.cues, newCue].sort((a, b) => a.startTime - b.startTime),
+    }));
+    setSelectedCueId(newCue.id);
+    onOpenCueInspector();
+  }, [currentTimeRef, latestProjectRef, setProject, setSelectedCueId, onOpenCueInspector]);
+
+  const handleUpdateCue = useCallback(
+    (cueId: string, patch: Partial<CueLine>) => {
+      setProject((prev) => ({
+        ...prev,
+        cues: prev.cues
+          .map((c) => (c.id === cueId ? { ...c, ...patch } : c))
+          .sort((a, b) => a.startTime - b.startTime),
+      }));
+    },
+    [setProject]
+  );
+
   const handleUpdateCueTiming = useCallback(
     (cueId: string, startTime: number, endTime: number) => {
       setProject((prev) => ({
@@ -127,6 +174,58 @@ export function useProjectMutations({
       }));
     },
     [setProject]
+  );
+
+  const handleSelectActiveTake = useCallback(
+    (cueId: string, takeId: string) => {
+      setProject((prev) => ({
+        ...prev,
+        cues: prev.cues.map((c) => (c.id === cueId ? { ...c, activeTakeId: takeId } : c)),
+      }));
+    },
+    [setProject]
+  );
+
+  const handleUpdateSubtitleStyle = useCallback(
+    (nextStyle: SubtitleStyle) => {
+      setProject((prev) => ({ ...prev, subtitleStyle: nextStyle }));
+    },
+    [setProject]
+  );
+
+  const handleSaveSubtitlePreset = useCallback(
+    (name: string) => {
+      setProject((prev) => ({
+        ...prev,
+        presets: [
+          ...prev.presets,
+          { id: `preset-${Date.now()}`, name, style: { ...prev.subtitleStyle } },
+        ],
+      }));
+      notify(`Пресет «${name}» сохранён.`);
+    },
+    [setProject, notify]
+  );
+
+  const handleDeleteSubtitlePreset = useCallback(
+    (id: string) => {
+      setProject((prev) => ({
+        ...prev,
+        presets: prev.presets.filter((p) => p.id !== id),
+      }));
+    },
+    [setProject]
+  );
+
+  const handleLinkActorDiscord = useCallback(
+    (actorId: string, discordUserId: string | undefined) => {
+      setProject((prev) => ({
+        ...prev,
+        actors: prev.actors.map((a) => (a.id === actorId ? { ...a, discordUserId } : a)),
+      }));
+      notify('Участник Discord привязан к актёру.');
+    },
+    [setProject, notify]
   );
 
   const handleToggleCharacterMute = useCallback(
@@ -229,17 +328,24 @@ export function useProjectMutations({
           ...prev,
           characters: prev.characters.map((c) => (c.id === charId ? { ...c, ...patch } : c)),
         })),
-      onAddCharacter: (name: string, note: string, gender?: VoiceGender) =>
+      onAddCharacter: (
+        name: string,
+        note: string,
+        gender?: VoiceGender,
+        extra?: { role?: 'Main' | 'Supporting'; avatar?: string; aliases?: string[] }
+      ) =>
         setProject((prev) => ({
           ...prev,
           characters: [
             ...prev.characters,
             {
-              id: `char-${Date.now()}`,
+              id: `char-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               name,
               note,
               gender,
-              role: 'Supporting',
+              role: extra?.role || 'Supporting',
+              avatar: extra?.avatar,
+              aliases: extra?.aliases,
               color: STUDIO_TRACK_COLORS[prev.characters.length % STUDIO_TRACK_COLORS.length],
               actorId: null,
               muted: false,
@@ -300,7 +406,15 @@ export function useProjectMutations({
     handleShiftAllCues,
     handleSyncCuesToPlayhead,
     handleSwapLanguages,
+    handleAssignCueCharacter,
+    handleAddCue,
+    handleUpdateCue,
     handleUpdateCueTiming,
+    handleSelectActiveTake,
+    handleUpdateSubtitleStyle,
+    handleSaveSubtitlePreset,
+    handleDeleteSubtitlePreset,
+    handleLinkActorDiscord,
     handleToggleCharacterMute,
     handleToggleCharacterSolo,
     handleUpdateAudioTrack,

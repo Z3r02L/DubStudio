@@ -47,6 +47,8 @@ export function useDubPlayback({
   const scheduleGenRef = useRef<number>(0);
   const currentTimeRef = useRef<number>(currentTime);
   currentTimeRef.current = currentTime;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
 
   const invalidateAudioBuffer = useCallback((blobId: string) => {
     bufferCacheRef.current.delete(blobId);
@@ -271,7 +273,10 @@ export function useDubPlayback({
         !videoRef.current.paused
       ) {
         const t = videoRef.current.currentTime;
-        setCurrentTime(t);
+        if (Math.abs(t - currentTimeRef.current) >= 0.008) {
+          currentTimeRef.current = t;
+          setCurrentTime(t);
+        }
         if (videoRef.current.ended) {
           setIsPlaying(false);
           return;
@@ -318,7 +323,7 @@ export function useDubPlayback({
       } else if (videoRef.current && project.videoUrl) {
         videoRef.current.currentTime = clamped;
       }
-      if (isPlaying) {
+      if (isPlayingRef.current) {
         void startScheduledDubAudioRef.current(clamped);
       }
     },
@@ -326,7 +331,6 @@ export function useDubPlayback({
       project.durationSec,
       project.videoUrl,
       project.videoSourceKind,
-      isPlaying,
       postYoutubeCmd,
       setCurrentTime,
       videoRef,

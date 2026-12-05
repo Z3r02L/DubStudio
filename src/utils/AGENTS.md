@@ -9,7 +9,9 @@ Client-side pure domain logic, IndexedDB audio blob storage, project `localStora
 - `projectStorage.ts`: `localStorage` project/layout serialization and video URL parsing (`parseVideoUrlInput`).
 - `audioDb.ts`: IndexedDB binary blob persistence, waveform peak decoding, and audible track filtering.
 - `subtitles.ts`: Public barrel re-exporting `subtitleParser.ts` (SRT/VTT/ASS/MicroDVD parsing, sign/drawing/OP-ED filtering, dual-speaker splitting, timecodes), `subtitleAlignment.ts` (pre-indexed alias/translit character matching, median-offset secondary alignment, `shiftCuesTiming`, `buildCuesFromParsedSubtitles`), and `subtitleExporter.ts` (SRT/ASS/CSV export & download).
-- `subtitles.check.ts`: Assert-based self-check covering ASS filtering, dual-speaker splitting, character alias matching, median-offset secondary alignment, M/F classification, and timeline shift.
+- `subtitles.check.ts`: Assert-based self-check covering ASS filtering, dual-speaker splitting, character alias matching, median-offset secondary alignment, M/F classification, timeline shift, and `cueNavigation.ts`.
+- `cueNavigation.ts`: Amortized O(1) active/next cue resolution (`resolveActiveAndNextCue`) during sequential playback with seek fallback.
+- `projectMediaHelpers.ts`: Pure project patch builder for extracted cue timings (`buildExtractedCuesProjectPatch`) and proxied online audio preparation (`fetchAndPrepareOnlineAudio`).
 - `speechExtractor.ts`: Media fetch with progress, AudioBuffer decoding, client-side VAD segmentation, and mono WAV slice encoding.
 - `exportMedia.ts`: Client-side dub export pipelines (`exportStemsZipArchive`, `exportMixedWavFile`, `exportDubbedVideoWebmFile`, and audible cue/track collection).
 

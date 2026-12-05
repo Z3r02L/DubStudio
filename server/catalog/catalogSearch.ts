@@ -176,6 +176,62 @@ export async function searchOnlineCatalog(
         }
       })()
     );
+
+    // 3b. Old YummyAnime (old.yummyani.me / api.yani.tv) for Russian anime search with MAL IDs
+    if (q.length >= 2) {
+      promises.push(
+        (async () => {
+          const res = await fetchJsonWithTimeout<{
+            response?: Array<{
+              anime_id?: number;
+              title?: string;
+              year?: number;
+              type?: { shortname?: string };
+              poster?: { medium?: string; big?: string };
+              rating?: { average?: number };
+              description?: string;
+              remote_ids?: { myanimelist_id?: number | null };
+            }>;
+          }>(`https://api.yani.tv/search?q=${encodeURIComponent(q)}&limit=10`, {}, 5500);
+
+          for (const a of (res?.response || []).slice(0, 10)) {
+            const malId = Number(a.remote_ids?.myanimelist_id || 0);
+            const titleRu = (a.title || '').trim();
+            if (!malId || !titleRu) continue;
+            const key = `mal:${malId}`;
+            const rawPoster = a.poster?.big || a.poster?.medium;
+            const poster = rawPoster
+              ? rawPoster.startsWith('//')
+                ? `https:${rawPoster}`
+                : rawPoster.startsWith('http')
+                  ? rawPoster
+                  : undefined
+              : undefined;
+            const existing = items.find((i) => i.id === key);
+            if (existing) {
+              if (!existing.titleRu) existing.titleRu = titleRu;
+              if (!existing.poster && poster) existing.poster = poster;
+              continue;
+            }
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            const known = KNOWN_MAL_TO_IMDB[malId];
+            items.push({
+              id: key,
+              malId,
+              imdbId: known?.imdbId,
+              titleEn: known?.titleEn || titleRu,
+              titleRu,
+              type: (a.type?.shortname || '').toLowerCase().includes('фильм') ? 'movie' : 'anime',
+              year: a.year || undefined,
+              poster,
+              score: a.rating?.average ? a.rating.average.toFixed(1) : undefined,
+              synopsis: a.description || undefined,
+            });
+          }
+        })()
+      );
+    }
   }
 
   // 4. Cinemeta (IMDb series & movies)

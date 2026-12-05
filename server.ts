@@ -14,6 +14,7 @@ import {
   fetchBestOnlineSubtitles,
   searchOnlineVideos,
   searchOnlineAudioTracks,
+  searchOnlineCharacters,
   resolveImdbIdByTitle,
   OnlineSubtitleTrack,
 } from './server/onlineCatalog.ts';
@@ -120,6 +121,26 @@ async function startServer() {
       res.json(details);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка загрузки данных.' });
+    }
+  });
+
+  app.get('/api/characters/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+      const rawMal = Number(req.query.malId);
+      const rawAnidb = Number(req.query.anidbId);
+      const malId = Number.isInteger(rawMal) && rawMal > 0 ? rawMal : undefined;
+      const anidbId = Number.isInteger(rawAnidb) && rawAnidb > 0 ? rawAnidb : undefined;
+      if (!q && !malId && !anidbId) {
+        res.json({ characters: [], anidbSearchUrl: 'https://anidb.net/character' });
+        return;
+      }
+      const data = await searchOnlineCharacters({ query: q, malId, anidbId });
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Ошибка поиска персонажей в AniDB.',
+      });
     }
   });
 

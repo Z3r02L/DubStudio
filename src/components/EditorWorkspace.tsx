@@ -32,7 +32,12 @@ interface CastingHandlers {
   onAssignActor: (characterId: string, actorId: string | null) => void;
   onCycleCharacterColor: (characterId: string) => void;
   onUpdateCharacter: (characterId: string, patch: Partial<Pick<Character, 'gender'>>) => void;
-  onAddCharacter: (name: string, note: string, gender?: VoiceGender) => void;
+  onAddCharacter: (
+    name: string,
+    note: string,
+    gender?: VoiceGender,
+    extra?: { role?: 'Main' | 'Supporting'; avatar?: string; aliases?: string[] }
+  ) => void;
   onDeleteCharacter: (characterId: string) => void;
   onAddActor: (name: string, voiceType: string, gender?: VoiceGender) => void;
   onUpdateActor: (
@@ -225,6 +230,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         {inspectorTab === 'roles' && (
           <CastingWorkloadView
             compact
+            malId={project.meta.malId}
+            anidbId={project.meta.anidbId}
             characters={project.characters}
             actors={project.actors}
             cues={project.cues}

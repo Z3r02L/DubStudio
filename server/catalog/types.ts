@@ -3,6 +3,7 @@
 export interface CatalogItem {
   id: string;
   malId?: number;
+  anidbId?: number;
   anilibriaId?: number;
   imdbId?: string;
   titleEn: string;
@@ -24,6 +25,14 @@ export interface CatalogCharacter {
   gender?: 'male' | 'female' | 'neutral';
   aliases?: string[];
   avatar?: string;
+}
+
+export interface CharacterSearchResult extends CatalogCharacter {
+  animeTitle?: string;
+  note?: string;
+  source: string;
+  anidbId?: number;
+  anidbUrl?: string;
 }
 
 export interface CatalogEpisode {

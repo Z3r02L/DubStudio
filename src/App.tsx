@@ -1,8 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
-import { CueLine, DubProject, SubtitleStyle } from './types/studio';
+import { CueLine, DubProject } from './types/studio';
 import { computeActorWorkloads } from './utils/workload';
 import { loadSavedProject, saveProjectToStorage } from './utils/projectStorage';
+import { resolveActiveAndNextCue } from './utils/cueNavigation';
 import { useDubPlayback } from './hooks/useDubPlayback';
 import { useMicRecorder } from './hooks/useMicRecorder';
 import { useDiscordSync } from './hooks/useDiscordSync';
@@ -113,6 +114,7 @@ export default function App() {
   }, []);
 
   const switchToEditor = useCallback(() => setActiveTab('editor'), []);
+  const openCueInspector = useCallback(() => setInspectorTab('cue'), []);
   const getCurrentTime = useCallback(() => currentTimeRef.current, []);
 
   const {
@@ -143,63 +145,17 @@ export default function App() {
   const selectedCueRef = useRef<CueLine | null>(selectedCue);
   selectedCueRef.current = selectedCue;
 
-  // Amortized O(1) active/next cue resolution during sequential playback
   const lastCueIdxRef = useRef<number>(0);
   const { activeCue, nextCue } = useMemo(() => {
-    const cues = project.cues;
-    const len = cues.length;
-    if (len === 0) return { activeCue: null, nextCue: null };
-
-    let idx = Math.min(Math.max(0, lastCueIdxRef.current), len - 1);
-    const prev = idx > 0 ? cues[idx - 1] : null;
-    const cur = cues[idx];
-
-    let exact: CueLine | null = null;
-    if (
-      cur &&
-      currentTime >= cur.startTime &&
-      currentTime <= cur.endTime &&
-      (!prev || currentTime > prev.endTime)
-    ) {
-      exact = cur;
-    } else if (
-      idx + 1 < len &&
-      currentTime >= cues[idx + 1].startTime &&
-      currentTime <= cues[idx + 1].endTime &&
-      currentTime > cur.endTime
-    ) {
-      idx = idx + 1;
-      exact = cues[idx];
-    } else {
-      for (let i = 0; i < len; i++) {
-        const c = cues[i];
-        if (currentTime >= c.startTime && currentTime <= c.endTime) {
-          exact = c;
-          idx = i;
-          break;
-        }
-        if (c.startTime > currentTime) {
-          idx = Math.max(0, i - 1);
-          break;
-        }
-      }
-    }
-
-    lastCueIdxRef.current = idx;
-
-    let next: CueLine | null = null;
-    for (let i = Math.max(0, idx); i < len; i++) {
-      if (cues[i].startTime > currentTime) {
-        next = cues[i];
-        break;
-      }
-    }
-    if (!next && idx > 0 && cues[0].startTime > currentTime) {
-      next = cues[0];
-    }
-
-    const resolvedActive = exact || (!isPlaying ? selectedCue : null);
-    return { activeCue: resolvedActive, nextCue: next };
+    const resolved = resolveActiveAndNextCue(
+      project.cues,
+      currentTime,
+      lastCueIdxRef.current,
+      isPlaying,
+      selectedCue
+    );
+    lastCueIdxRef.current = resolved.nextHintIdx;
+    return { activeCue: resolved.activeCue, nextCue: resolved.nextCue };
   }, [project.cues, currentTime, isPlaying, selectedCue]);
 
   const {
@@ -300,7 +256,15 @@ export default function App() {
     handleShiftAllCues,
     handleSyncCuesToPlayhead,
     handleSwapLanguages,
+    handleAssignCueCharacter,
+    handleAddCue,
+    handleUpdateCue,
     handleUpdateCueTiming,
+    handleSelectActiveTake,
+    handleUpdateSubtitleStyle,
+    handleSaveSubtitlePreset,
+    handleDeleteSubtitlePreset,
+    handleLinkActorDiscord,
     handleToggleCharacterMute,
     handleToggleCharacterSolo,
     handleUpdateAudioTrack,
@@ -313,6 +277,7 @@ export default function App() {
     selectedCueRef,
     setProject,
     setSelectedCueId,
+    onOpenCueInspector: openCueInspector,
     invalidateAudioBuffer,
     notify,
   });
@@ -340,34 +305,13 @@ export default function App() {
     [handleSeek]
   );
 
-  const handleAssignCueCharacter = useCallback((cueId: string, characterId: string) => {
-    setProject((prev) => ({
-      ...prev,
-      cues: prev.cues.map((c) => (c.id === cueId ? { ...c, characterId } : c)),
-    }));
-  }, []);
-
-  const handleAddCue = useCallback(() => {
-    const start = Number(currentTimeRef.current.toFixed(2));
-    const end = Number((start + 3.2).toFixed(2));
-    const firstCharId = latestProjectRef.current.characters[0]?.id || 'char-1';
-    const newCue: CueLine = {
-      id: `cue-${Date.now()}`,
-      characterId: firstCharId,
-      startTime: start,
-      endTime: end,
-      text: 'Новая реплика для озвучки',
-      status: 'pending',
-      takes: [],
-    };
-    setProject((prev) => ({
-      ...prev,
-      durationSec: Math.max(prev.durationSec, Math.ceil(end + 3)),
-      cues: [...prev.cues, newCue].sort((a, b) => a.startTime - b.startTime),
-    }));
-    setSelectedCueId(newCue.id);
-    setInspectorTab('cue');
-  }, []);
+  const handleJumpToTimeInEditor = useCallback(
+    (sec: number) => {
+      setActiveTab('editor');
+      handleSeek(sec);
+    },
+    [handleSeek]
+  );
 
   const handleImportSubFileCb = useCallback(
     (file: File) => {
@@ -375,40 +319,6 @@ export default function App() {
     },
     [handleImportSubtitleFile]
   );
-
-  const handleUpdateSubtitleStyle = useCallback((nextStyle: SubtitleStyle) => {
-    setProject((prev) => ({ ...prev, subtitleStyle: nextStyle }));
-  }, []);
-
-  const handleSaveSubtitlePreset = useCallback(
-    (name: string) => {
-      setProject((prev) => ({
-        ...prev,
-        presets: [
-          ...prev.presets,
-          { id: `preset-${Date.now()}`, name, style: { ...prev.subtitleStyle } },
-        ],
-      }));
-      notify(`Пресет «${name}» сохранён.`);
-    },
-    [notify]
-  );
-
-  const handleDeleteSubtitlePreset = useCallback((id: string) => {
-    setProject((prev) => ({
-      ...prev,
-      presets: prev.presets.filter((p) => p.id !== id),
-    }));
-  }, []);
-
-  const handleUpdateCue = useCallback((cueId: string, patch: Partial<CueLine>) => {
-    setProject((prev) => ({
-      ...prev,
-      cues: prev.cues
-        .map((c) => (c.id === cueId ? { ...c, ...patch } : c))
-        .sort((a, b) => a.startTime - b.startTime),
-    }));
-  }, []);
 
   const handleRecordForCue = useCallback(
     (cue: CueLine) => {
@@ -423,13 +333,6 @@ export default function App() {
     },
     [handlePlaySingleTake]
   );
-
-  const handleSelectActiveTake = useCallback((cueId: string, takeId: string) => {
-    setProject((prev) => ({
-      ...prev,
-      cues: prev.cues.map((c) => (c.id === cueId ? { ...c, activeTakeId: takeId } : c)),
-    }));
-  }, []);
 
   const handleOpenVideoUrlPrompt = useCallback(() => setShowVideoUrlModal(true), []);
   const handleOpenAudioTimingsModal = useCallback((tab: 'extract' | 'online') => {
@@ -454,7 +357,7 @@ export default function App() {
       <header className="h-12 px-5 bg-[#14171D] border-b border-[#252A35] flex items-center justify-between gap-8 shrink-0">
         <button
           type="button"
-          onClick={() => setActiveTab('editor')}
+          onClick={switchToEditor}
           className="font-display text-[15px] font-bold tracking-tight text-[#E6EAF2] whitespace-nowrap shrink-0"
         >
           DubDesk Studio
@@ -570,6 +473,8 @@ export default function App() {
         {activeTab === 'casting' && (
           <div className="flex-1 overflow-y-auto">
             <CastingWorkloadView
+              malId={project.meta.malId}
+              anidbId={project.meta.anidbId}
               characters={project.characters}
               actors={project.actors}
               cues={project.cues}
@@ -579,10 +484,7 @@ export default function App() {
               {...castingHandlers}
               onAutoBalanceCast={handleAutoBalanceCast}
               onAutoClassifyGenders={handleAutoClassifyGenders}
-              onJumpToTime={(sec) => {
-                setActiveTab('editor');
-                handleSeek(sec);
-              }}
+              onJumpToTime={handleJumpToTimeInEditor}
             />
           </div>
         )}
@@ -602,15 +504,7 @@ export default function App() {
                 onImportAudioTracks={handleImportAudioTracks}
                 onUpdateAudioTrack={handleUpdateAudioTrack}
                 onDeleteAudioTrack={handleDeleteAudioTrack}
-                onLinkActorDiscord={(actorId, discordUserId) => {
-                  setProject((prev) => ({
-                    ...prev,
-                    actors: prev.actors.map((a) =>
-                      a.id === actorId ? { ...a, discordUserId } : a
-                    ),
-                  }));
-                  notify('Участник Discord привязан к актёру.');
-                }}
+                onLinkActorDiscord={handleLinkActorDiscord}
                 onNotify={notify}
               />
             </Suspense>

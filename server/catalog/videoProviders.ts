@@ -20,8 +20,14 @@ export { searchRutubeOriginalSubbedEpisodes } from "./providers/rutube.ts";
 
 export {
   searchYummyKodikEpisodes,
-  searchJoySiteEpisodes,
-} from "./providers/kodikJoy.ts";
+  searchYummyAnimeTvEpisodes,
+  parseYummyAnimeTvSearchHtml,
+} from "./providers/yummyAnime.ts";
+
+export { searchJoySiteEpisodes } from "./providers/joySites.ts";
+
+export { searchInternetArchiveEpisodes } from "./providers/internetArchive.ts";
+export type { RankedVideoSource } from "./providers/internetArchive.ts";
 
 export type {
   AnisubTvSubtitleTrack,

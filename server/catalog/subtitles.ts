@@ -6,25 +6,13 @@ import {
   setCached,
 } from "./shared.ts";
 import { searchAnisubTvEpisode } from "./videoProviders.ts";
+import {
+  fetchAnime365Subtitles,
+  fetchSubtitleCatFallback,
+  normalizeSubtitleLang,
+} from "./subtitleProviders.ts";
 
 // --- Multi-Source RU/EN Subtitles (Anime365 ASS + AniSub.tv VTT + OpenSubtitles REST/v3 + SubtitleCat) ---
-
-function normalizeLang(raw: string): { code: string; label: string; priority: number } {
-  const lower = (raw || '').toLowerCase();
-  if (lower === 'ru' || lower === 'rus' || lower.startsWith('ru-') || lower.includes('russian')) {
-    return { code: 'ru', label: 'Русский (RU)', priority: 0 };
-  }
-  if (lower === 'en' || lower === 'eng' || lower.startsWith('en-') || lower.includes('english')) {
-    return { code: 'en', label: 'English (EN)', priority: 1 };
-  }
-  if (lower === 'uk' || lower === 'ukr') {
-    return { code: 'uk', label: 'Українська (UK)', priority: 2 };
-  }
-  if (lower === 'ja' || lower === 'jpn') {
-    return { code: 'ja', label: '日本語 (JA)', priority: 3 };
-  }
-  return { code: lower || 'other', label: (raw || 'Other').toUpperCase(), priority: 9 };
-}
 
 interface OpenSubtitlesRestRow {
   IDSubtitleFile?: string;
@@ -47,239 +35,6 @@ async function queryOpenSubtitlesRest(pathSuffix: string): Promise<OpenSubtitles
     7500
   );
   return Array.isArray(data) ? data : [];
-}
-
-interface Anime365SeriesData {
-  id: number;
-  titles?: { ru?: string; romaji?: string; en?: string; ja?: string };
-  episodes?: Array<{
-    id: number;
-    episodeInt?: number;
-    episodeFull?: string;
-    episodeType?: string;
-    isActive?: number;
-  }>;
-}
-
-interface Anime365Translation {
-  id: number;
-  type?: string; // 'subRu' | 'subEn' | 'subJa' | 'raw' | 'voiceRu'
-  typeKind?: string; // 'sub' | 'raw' | 'voice'
-  typeLang?: string; // 'ru' | 'en' | 'ja'
-  isActive?: number;
-  qualityType?: string;
-  height?: number;
-  authorsSummary?: string;
-}
-
-async function fetchAnime365Subtitles(malId: number, episode: number): Promise<
-  Array<{
-    id: string;
-    lang: 'ru' | 'en' | 'ja';
-    langLabel: string;
-    url: string;
-    filename: string;
-    source: string;
-    format: string;
-    priority: number;
-    qualityScore: number;
-  }>
-> {
-  const seriesCacheKey = `a365:series:${malId}`;
-  let series = getCached<Anime365SeriesData | null>(seriesCacheKey);
-  if (series === null) {
-    const res = await fetchJsonWithTimeout<{ data?: Anime365SeriesData[] }>(
-      `https://smotret-anime.com/api/series?myAnimeListId=${malId}`,
-      { 'User-Agent': 'DubDeskStudio/1.0' },
-      6000
-    );
-    series = res?.data?.[0] || null;
-    setCached(seriesCacheKey, series, 20 * 60 * 1000);
-  }
-  if (!series?.episodes?.length) return [];
-
-  const targetEp =
-    series.episodes.find(
-      (e) =>
-        Number(e.episodeInt) === episode &&
-        (e.episodeType === 'tv' || e.episodeType === 'ona' || e.episodeType === 'ova' || e.episodeType === 'movie')
-    ) || series.episodes.find((e) => Number(e.episodeInt) === episode);
-
-  if (!targetEp?.id) return [];
-
-  const epCacheKey = `a365:ep:${targetEp.id}`;
-  let translations = getCached<Anime365Translation[]>(epCacheKey);
-  if (!translations) {
-    const epRes = await fetchJsonWithTimeout<{ data?: { translations?: Anime365Translation[] } }>(
-      `https://smotret-anime.com/api/episodes/${targetEp.id}`,
-      { 'User-Agent': 'DubDeskStudio/1.0' },
-      6000
-    );
-    translations = epRes?.data?.translations || [];
-    setCached(epCacheKey, translations, 15 * 60 * 1000);
-  }
-
-  const out: Array<{
-    id: string;
-    lang: 'ru' | 'en' | 'ja';
-    langLabel: string;
-    url: string;
-    filename: string;
-    source: string;
-    format: string;
-    priority: number;
-    qualityScore: number;
-  }> = [];
-
-  const paddedEp = String(episode).padStart(2, '0');
-  const baseName = series.titles?.en || series.titles?.romaji || `MAL${malId}`;
-
-  for (const tr of translations) {
-    if (tr.isActive === 0) continue;
-    if (tr.typeKind !== 'sub' && tr.type !== 'subRu' && tr.type !== 'subEn' && tr.type !== 'subJa') {
-      continue;
-    }
-    const lang: 'ru' | 'en' | 'ja' | null =
-      tr.type === 'subRu' || tr.typeLang === 'ru'
-        ? 'ru'
-        : tr.type === 'subEn' || tr.typeLang === 'en'
-          ? 'en'
-          : tr.type === 'subJa' || tr.typeLang === 'ja'
-            ? 'ja'
-            : null;
-    if (!lang) continue;
-
-    const author = (tr.authorsSummary || 'Fansub').trim();
-    const isOfficial = /crunchyroll|subsplease|erai|wakanim|netflix|hidive/i.test(author);
-    const qualityScore = (isOfficial ? 90 : 72) + (tr.height && tr.height >= 1080 ? 8 : 0);
-    const langInfo = normalizeLang(lang);
-
-    out.push({
-      id: `a365-${tr.id}`,
-      lang,
-      langLabel: langInfo.label,
-      url: `https://smotret-anime.co/episodeTranslations/${tr.id}.ass?willcache`,
-      filename: `${baseName} - E${paddedEp} [${author}] (${lang.toUpperCase()}).ass`,
-      source: `Anime365 · ASS · ${author}`,
-      format: 'ASS',
-      priority: langInfo.priority,
-      qualityScore,
-    });
-  }
-
-  return out;
-}
-
-async function fetchSubtitleCatFallback(
-  title: string,
-  season: number,
-  episode: number
-): Promise<
-  Array<{
-    id: string;
-    lang: 'ru' | 'en';
-    langLabel: string;
-    url: string;
-    filename: string;
-    source: string;
-    format: string;
-    priority: number;
-    qualityScore: number;
-  }>
-> {
-  const clean = title.replace(/["':!?]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (clean.length < 3) return [];
-  const sPad = String(season).padStart(2, '0');
-  const ePad = String(episode).padStart(2, '0');
-  const queries = Array.from(new Set([`${clean} S${sPad}E${ePad}`, `${clean} ${ePad}`]));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  try {
-    const htmlPages = await Promise.all(
-      queries.map(async (query) => {
-        try {
-          const res = await fetch(
-            `https://www.subtitlecat.com/index.php?search=${encodeURIComponent(query)}`,
-            { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal }
-          );
-          return res.ok ? await res.text() : '';
-        } catch {
-          return '';
-        }
-      })
-    );
-
-    const seenHref = new Set<string>();
-    const matches: Array<{ href: string; text: string }> = [];
-    for (const html of htmlPages) {
-      if (!html) continue;
-      for (const m of html.matchAll(/href="(subs\/[^"]+\.html)"[^>]*>([^<]+)</g)) {
-        const href = m[1];
-        const text = m[2].trim();
-        if (seenHref.has(href)) continue;
-        const lower = text.toLowerCase();
-        if (/\b(batch|complete|pack|trailer|pv|0?1\s*-\s*\d{2})\b/i.test(lower)) continue;
-        const epMatch =
-          lower.includes(`s${sPad}e${ePad}`) ||
-          new RegExp(`\\bs0?${season}e0?${episode}(?!\\d)`, 'i').test(lower) ||
-          new RegExp(`(?:^|[\\s._\\-\\[])(?:e|ep\\.?\\s*)?0?${episode}(?:[\\s._\\-\\]]|$)`, 'i').test(
-            lower.replace(/\b(19\d{2}|20\d{2}|1080p|720p|480p|x264|x265|10bit)\b/g, ' ')
-          );
-        if (epMatch && computeTitleSimilarity(clean, text) >= 0.42) {
-          seenHref.add(href);
-          matches.push({ href, text });
-          if (matches.length >= 2) break;
-        }
-      }
-      if (matches.length >= 2) break;
-    }
-
-    const results: Array<{
-      id: string;
-      lang: 'ru' | 'en';
-      langLabel: string;
-      url: string;
-      filename: string;
-      source: string;
-      format: string;
-      priority: number;
-      qualityScore: number;
-    }> = [];
-
-    for (const match of matches) {
-      const pageRes = await fetch(`https://www.subtitlecat.com/${match.href}`, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: controller.signal,
-      });
-      if (!pageRes.ok) continue;
-      const pageHtml = await pageRes.text();
-      const srtLinks = [...pageHtml.matchAll(/href="(\/subs\/[^"]+\.srt)"/g)].map((m) => m[1]);
-      for (const rel of srtLinks) {
-        const isRu = /[-_]ru\.srt$/i.test(rel);
-        const isEn = /[-_]en\.srt$/i.test(rel) || (!isRu && !/[-_][a-z]{2}(?:-[a-z]{2})?\.srt$/i.test(rel));
-        if (!isRu && !isEn) continue;
-        const lang: 'ru' | 'en' = isRu ? 'ru' : 'en';
-        const langInfo = normalizeLang(lang);
-        const fullUrl = `https://www.subtitlecat.com${rel}`;
-        results.push({
-          id: `subcat-${lang}-${results.length}`,
-          lang,
-          langLabel: langInfo.label,
-          url: fullUrl,
-          filename: `${match.text} (${lang.toUpperCase()}).srt`,
-          source: 'SubtitleCat · SRT',
-          format: 'SRT',
-          priority: langInfo.priority,
-          qualityScore: isRu ? 34 : 28,
-        });
-      }
-    }
-    return results;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function detectSeasonFromTitle(title: string, fallbackSeason: number): number {
@@ -335,13 +90,15 @@ export async function searchOnlineSubtitles(params: {
   const seenUrls = new Set<string>();
   const seenFileKeys = new Set<string>();
 
-  const pushRestRows = (rows: OpenSubtitlesRestRow[], expectedLang: 'ru' | 'en', strictTitleCheck = false) => {
+  const pushRestRows = (
+    rows: OpenSubtitlesRestRow[],
+    expectedLang: 'ru' | 'en',
+    strictTitleCheck = false
+  ) => {
     for (const row of rows) {
       const dlUrl = (row.SubDownloadLink || '').replace(/^http:\/\//i, 'https://');
-      if (!dlUrl.startsWith('https://')) continue;
-      if (seenUrls.has(dlUrl)) continue;
+      if (!dlUrl.startsWith('https://') || seenUrls.has(dlUrl)) continue;
 
-      // Verify episode accuracy on series results so we never show wrong episode subtitles
       if (type !== 'movie') {
         const rowEp = Number(row.SeriesEpisode || 0);
         const rowSeason = Number(row.SeriesSeason || 0);
@@ -365,11 +122,12 @@ export async function searchOnlineSubtitles(params: {
 
       const fileKey = `${expectedLang}:${filename.toLowerCase()}`;
       if (seenFileKeys.has(fileKey)) continue;
+      if (/\b(batch|complete|pack|trailer|pv|promo|preview)\b/i.test(filename)) continue;
       seenFileKeys.add(fileKey);
       seenUrls.add(dlUrl);
 
       const downloads = Number(row.SubDownloadsCnt || 0) || 0;
-      const langInfo = normalizeLang(row.ISO639 || row.SubLanguageID || expectedLang);
+      const langInfo = normalizeSubtitleLang(row.ISO639 || row.SubLanguageID || expectedLang);
       const isAss = fmt === 'ass' || fmt === 'ssa' || /\.(ass|ssa)$/i.test(filename);
       const isAnilibriaOrFansub =
         /anilibria|crunchyroll|subsplease|erai|horrible|animedia|studioband|wakanim|netflix|kazoku|anirise|medusa|sovetromantica/i.test(
@@ -379,8 +137,6 @@ export async function searchOnlineSubtitles(params: {
         `(?:s0?${season}[._\\-\\s]*e0?${episode}(?!\\d)|(?<![a-z0-9])e0?${episode}(?!\\d)|\\b0?${episode}\\b)`,
         'i'
       ).test(filename);
-      const isSuspiciousPack = /\b(batch|complete|pack|trailer|pv|promo|preview)\b/i.test(filename);
-      if (isSuspiciousPack) continue;
       const qualityScore =
         (isAss ? 32 : 12) +
         (isAnilibriaOrFansub ? 24 : 0) +
@@ -402,29 +158,40 @@ export async function searchOnlineSubtitles(params: {
     }
   };
 
-  // Run Anime365 (.ass RU/EN), AniSub.tv (synced VTT for AniSub video!), OpenSubtitles REST & v3 in parallel
+  const pushProviderTracks = (
+    tracks: Array<{
+      id: string;
+      lang: string;
+      langLabel: string;
+      url: string;
+      filename: string;
+      source: string;
+      format: string;
+      priority: number;
+      qualityScore: number;
+    }>
+  ) => {
+    for (const t of tracks) {
+      if (seenUrls.has(t.url)) continue;
+      seenUrls.add(t.url);
+      collected.push({
+        id: t.id,
+        lang: t.lang,
+        langLabel: t.langLabel,
+        url: t.url,
+        filename: t.filename,
+        source: t.source,
+        format: t.format,
+        _priority: t.priority,
+        _qualityScore: t.qualityScore,
+      });
+    }
+  };
+
   const tasks: Promise<void>[] = [];
 
   if (malId && Number.isInteger(malId) && malId > 0) {
-    tasks.push(
-      fetchAnime365Subtitles(malId, episode).then((a365Tracks) => {
-        for (const t of a365Tracks) {
-          if (seenUrls.has(t.url)) continue;
-          seenUrls.add(t.url);
-          collected.push({
-            id: t.id,
-            lang: t.lang,
-            langLabel: t.langLabel,
-            url: t.url,
-            filename: t.filename,
-            source: t.source,
-            format: t.format,
-            _priority: t.priority,
-            _qualityScore: t.qualityScore,
-          });
-        }
-      })
-    );
+    tasks.push(fetchAnime365Subtitles(malId, episode).then(pushProviderTracks));
   }
 
   if (cleanTitle || titleRu) {
@@ -444,7 +211,7 @@ export async function searchOnlineSubtitles(params: {
         for (const sub of anisub.subtitles) {
           if (seenUrls.has(sub.url)) continue;
           seenUrls.add(sub.url);
-          const langInfo = normalizeLang(sub.lang);
+          const langInfo = normalizeSubtitleLang(sub.lang);
           collected.push({
             id: `anisubtv-sub-${anisub.slug}-e${episode}-${sub.lang}`,
             lang: langInfo.code,
@@ -482,10 +249,11 @@ export async function searchOnlineSubtitles(params: {
         }>(stremUrl, {}, 7000);
 
         for (const [idx, s] of (data?.subtitles || []).entries()) {
-          if (typeof s.url !== 'string' || !s.url.startsWith('https://')) continue;
-          if (seenUrls.has(s.url)) continue;
+          if (typeof s.url !== 'string' || !s.url.startsWith('https://') || seenUrls.has(s.url)) {
+            continue;
+          }
           seenUrls.add(s.url);
-          const langInfo = normalizeLang(s.lang || '');
+          const langInfo = normalizeSubtitleLang(s.lang || '');
           const filename =
             s.SubFileName ||
             s.file_name ||
@@ -507,7 +275,6 @@ export async function searchOnlineSubtitles(params: {
 
   await Promise.all(tasks);
 
-  // Fallback text-query searches on OpenSubtitles REST (BOTH RU & EN!) + SubtitleCat when RU or EN count is low
   const currentRuCount = collected.filter((c) => c.lang === 'ru').length;
   const currentEnCount = collected.filter((c) => c.lang === 'en').length;
   if ((currentRuCount < 2 || currentEnCount < 2) && cleanTitle) {
@@ -529,34 +296,15 @@ export async function searchOnlineSubtitles(params: {
       fallbackTasks.push(queryOpenSubtitlesRest(queryEnPath).then((rows) => pushRestRows(rows, 'en', true)));
     }
     if (type !== 'movie') {
-      fallbackTasks.push(
-        fetchSubtitleCatFallback(shortTitle, season, episode).then((scTracks) => {
-          for (const t of scTracks) {
-            if (seenUrls.has(t.url)) continue;
-            seenUrls.add(t.url);
-            collected.push({
-              id: t.id,
-              lang: t.lang,
-              langLabel: t.langLabel,
-              url: t.url,
-              filename: t.filename,
-              source: t.source,
-              format: t.format,
-              _priority: t.priority,
-              _qualityScore: t.qualityScore,
-            });
-          }
-        })
-      );
+      fallbackTasks.push(fetchSubtitleCatFallback(shortTitle, season, episode).then(pushProviderTracks));
     }
 
     await Promise.all(fallbackTasks);
   }
 
-  collected.sort((a, b) => {
-    if (a._priority !== b._priority) return a._priority - b._priority;
-    return b._qualityScore - a._qualityScore;
-  });
+  collected.sort((a, b) =>
+    a._priority !== b._priority ? a._priority - b._priority : b._qualityScore - a._qualityScore
+  );
 
   const ruTracks = collected.filter((m) => m.lang === 'ru').slice(0, 15);
   const enTracks = collected.filter((m) => m.lang === 'en').slice(0, 10);

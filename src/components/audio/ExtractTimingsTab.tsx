@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { AudioWaveform, Check, Sparkles, Upload } from 'lucide-react';
-import { Character, EpisodeMeta, STUDIO_TRACK_COLORS, SessionAudioTrack } from '../../types/studio';
+import { Upload } from 'lucide-react';
+import { Character, EpisodeMeta, SessionAudioTrack } from '../../types/studio';
 import {
   DetectedSpeechSegment,
   blobToBase64,
@@ -13,6 +13,8 @@ import {
 import { loadAudioBlob } from '../../utils/audioDb';
 import { formatTimecode } from '../../utils/subtitles';
 import type { ExtractedAudioPayload } from '../AudioTimingsModal';
+import { ExtractionMethodPanel } from './ExtractionMethodPanel';
+import { ExtractedTimingsPreview } from './ExtractedTimingsPreview';
 
 export interface VadSettings {
   sensitivity: number;
@@ -121,9 +123,7 @@ export const ExtractTimingsTab: React.FC<ExtractTimingsTabProps> = ({
       label = `Аудио из видео (${videoLabel || meta.titleRu})`;
       source = 'video-extract';
     } else if (sourceKind === 'file') {
-      if (!localFile) {
-        throw new Error('Выберите видео- или аудиофайл с диска.');
-      }
+      if (!localFile) throw new Error('Выберите видео- или аудиофайл с диска.');
       rawBlob = localFile;
       label = localFile.name.replace(/\.[^.]+$/, '');
       source = 'video-extract';
@@ -226,9 +226,7 @@ export const ExtractTimingsTab: React.FC<ExtractTimingsTabProps> = ({
         const speakerIndexMap = new Map<string, number>();
         segments = data.cues.map((c) => {
           const sp = c.speaker || 'Персонаж 1';
-          if (!speakerIndexMap.has(sp)) {
-            speakerIndexMap.set(sp, speakerIndexMap.size);
-          }
+          if (!speakerIndexMap.has(sp)) speakerIndexMap.set(sp, speakerIndexMap.size);
           return {
             startTime: c.startTime,
             endTime: c.endTime,
@@ -279,7 +277,6 @@ export const ExtractTimingsTab: React.FC<ExtractTimingsTabProps> = ({
 
   return (
     <>
-      {/* Source selection */}
       <div className="space-y-2">
         <div className="text-[11px] font-medium text-[#9BA4B5] uppercase tracking-wider">
           1. Источник аудио / видео
@@ -372,300 +369,32 @@ export const ExtractTimingsTab: React.FC<ExtractTimingsTabProps> = ({
         )}
       </div>
 
-      {/* Analysis method */}
-      <div className="space-y-2.5">
-        <div className="text-[11px] font-medium text-[#9BA4B5] uppercase tracking-wider">
-          2. Способ извлечения таймингов озвучки
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => setAnalysisMethod('vad')}
-            className={`p-3 rounded border text-left transition-colors ${
-              analysisMethod === 'vad'
-                ? 'border-amber-500/70 bg-amber-500/10'
-                : 'border-[#252A35] bg-[#0D0F13] hover:border-[#3A4252]'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 font-semibold text-[#E6EAF2]">
-              <AudioWaveform className="w-3.5 h-3.5 text-amber-400" />
-              Быстрый анализ по волне (VAD)
-            </div>
-            <p className="text-[11px] text-[#9BA4B5] mt-1">
-              Мгновенно находит речевые интервалы по всей серии (фильтр 300–3400 Гц) и раскладывает голоса по цветным дорожкам персонажей.
-            </p>
-          </button>
+      <ExtractionMethodPanel
+        analysisMethod={analysisMethod}
+        onChangeAnalysisMethod={setAnalysisMethod}
+        vadSettings={vadSettings}
+        onChangeVadSettings={onChangeVadSettings}
+        aiLang={aiLang}
+        onChangeAiLang={setAiLang}
+        rangeStartSec={rangeStartSec}
+        onChangeRangeStartSec={setRangeStartSec}
+        rangeEndSec={rangeEndSec}
+        onChangeRangeEndSec={setRangeEndSec}
+        showMountCheckbox={sourceKind !== 'track'}
+        mountExtractedAudio={mountExtractedAudio}
+        onChangeMountExtractedAudio={setMountExtractedAudio}
+        busy={Boolean(busyLabel)}
+        hasPreview={previewSegments.length > 0}
+        onRunExtraction={() => void handleRunExtraction()}
+      />
 
-          <button
-            type="button"
-            onClick={() => setAnalysisMethod('ai')}
-            className={`p-3 rounded border text-left transition-colors ${
-              analysisMethod === 'ai'
-                ? 'border-amber-500/70 bg-amber-500/10'
-                : 'border-[#252A35] bg-[#0D0F13] hover:border-[#3A4252]'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 font-semibold text-[#E6EAF2]">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              Распознавание речи + ролей (ИИ)
-            </div>
-            <p className="text-[11px] text-[#9BA4B5] mt-1">
-              Извлекает точный текст диалогов, имена говорящих и тайминги фрагмента (до 4 мин за проход).
-            </p>
-          </button>
-        </div>
-
-        {analysisMethod === 'vad' ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded bg-[#0D0F13] border border-[#252A35]">
-            <label className="space-y-1">
-              <div className="flex justify-between text-[11px] text-[#9BA4B5]">
-                <span>Чувствительность</span>
-                <span className="font-mono-tabular text-[#E6EAF2]">
-                  {Math.round(vadSettings.sensitivity * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.15}
-                max={0.85}
-                step={0.05}
-                value={vadSettings.sensitivity}
-                onChange={(e) =>
-                  onChangeVadSettings((s) => ({ ...s, sensitivity: Number(e.target.value) }))
-                }
-                className="w-full accent-amber-400"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex justify-between text-[11px] text-[#9BA4B5]">
-                <span>Мин. пауза</span>
-                <span className="font-mono-tabular text-[#E6EAF2]">
-                  {vadSettings.minPauseSec.toFixed(2)}с
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.2}
-                max={1.2}
-                step={0.05}
-                value={vadSettings.minPauseSec}
-                onChange={(e) =>
-                  onChangeVadSettings((s) => ({ ...s, minPauseSec: Number(e.target.value) }))
-                }
-                className="w-full accent-amber-400"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex justify-between text-[11px] text-[#9BA4B5]">
-                <span>Мин. реплика</span>
-                <span className="font-mono-tabular text-[#E6EAF2]">
-                  {vadSettings.minCueSec.toFixed(2)}с
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.3}
-                max={1.4}
-                step={0.05}
-                value={vadSettings.minCueSec}
-                onChange={(e) =>
-                  onChangeVadSettings((s) => ({ ...s, minCueSec: Number(e.target.value) }))
-                }
-                className="w-full accent-amber-400"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex justify-between text-[11px] text-[#9BA4B5]">
-                <span>Голосов (ролей)</span>
-                <span className="font-mono-tabular text-[#E6EAF2]">{vadSettings.speakerCount}</span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={6}
-                step={1}
-                value={vadSettings.speakerCount}
-                onChange={(e) =>
-                  onChangeVadSettings((s) => ({ ...s, speakerCount: Number(e.target.value) }))
-                }
-                className="w-full accent-amber-400"
-              />
-            </label>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded bg-[#0D0F13] border border-[#252A35]">
-            <label className="space-y-1">
-              <span className="text-[11px] text-[#9BA4B5]">Язык распознавания</span>
-              <select
-                value={aiLang}
-                onChange={(e) => setAiLang(e.target.value as 'auto' | 'ru' | 'en')}
-                className="w-full bg-[#14171D] border border-[#323948] rounded px-2.5 py-1.5 text-[#E6EAF2]"
-              >
-                <option value="ru">Русский (приоритет RU)</option>
-                <option value="en">Английский (EN)</option>
-                <option value="auto">Автоопределение</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="text-[11px] text-[#9BA4B5]">Начало фрагмента (сек)</span>
-              <input
-                type="number"
-                min={0}
-                step={5}
-                value={rangeStartSec}
-                onChange={(e) => setRangeStartSec(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full bg-[#14171D] border border-[#323948] rounded px-2.5 py-1.5 text-[#E6EAF2] font-mono-tabular"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <span className="text-[11px] text-[#9BA4B5]">Конец (макс. +240с)</span>
-              <input
-                type="number"
-                min={rangeStartSec + 5}
-                max={rangeStartSec + 240}
-                step={5}
-                value={rangeEndSec}
-                onChange={(e) =>
-                  setRangeEndSec(
-                    Math.min(
-                      rangeStartSec + 240,
-                      Math.max(rangeStartSec + 5, Number(e.target.value) || 60)
-                    )
-                  )
-                }
-                className="w-full bg-[#14171D] border border-[#323948] rounded px-2.5 py-1.5 text-[#E6EAF2] font-mono-tabular"
-              />
-            </label>
-          </div>
-        )}
-
-        {sourceKind !== 'track' && (
-          <label className="flex items-center gap-2 text-[11px] text-[#C8D0E0] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={mountExtractedAudio}
-              onChange={(e) => setMountExtractedAudio(e.target.checked)}
-              className="accent-amber-400"
-            />
-            <span>Также добавить извлечённую аудиодорожку (с волной) на таймлайн</span>
-          </label>
-        )}
-
-        <div className="flex items-center gap-2 pt-1">
-          <button
-            type="button"
-            disabled={Boolean(busyLabel)}
-            onClick={() => void handleRunExtraction()}
-            className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[#0D0F13] font-semibold rounded transition-colors flex items-center gap-1.5"
-          >
-            <AudioWaveform className="w-3.5 h-3.5" />
-            {previewSegments.length > 0 ? 'Пересчитать тайминги' : 'Извлечь тайминги'}
-          </button>
-        </div>
-      </div>
-
-      {/* Preview of extracted waveform & speech segments */}
-      {previewSegments.length > 0 && (
-        <div className="space-y-3 p-3.5 rounded bg-[#0D0F13] border border-[#252A35]">
-          <div className="flex items-center justify-between">
-            <div className="text-[#E6EAF2] font-medium">
-              Найдено реплик:{' '}
-              <span className="text-amber-400 font-mono-tabular">{previewSegments.length}</span>
-              <span className="text-[#9BA4B5] ml-2 font-mono-tabular">
-                ({formatTimecode(previewDuration)})
-              </span>
-            </div>
-            <div className="text-[11px] text-[#9BA4B5]">
-              Голосов: {new Set(previewSegments.map((s) => s.speaker)).size}
-            </div>
-          </div>
-
-          <div className="relative h-14 bg-[#14171D] rounded border border-[#252A35] overflow-hidden px-1">
-            <div className="absolute inset-0 flex items-center gap-px opacity-35 px-1">
-              {previewPeaks.map((p, idx) => (
-                <div
-                  key={idx}
-                  className="flex-1 bg-[#7C879E] rounded-xs"
-                  style={{ height: `${Math.max(8, Math.round(p * 90))}%` }}
-                />
-              ))}
-            </div>
-            <div className="absolute inset-0">
-              {previewSegments.map((seg, idx) => {
-                const leftPct = (seg.startTime / Math.max(1, previewDuration)) * 100;
-                const widthPct = Math.max(
-                  0.5,
-                  ((seg.endTime - seg.startTime) / Math.max(1, previewDuration)) * 100
-                );
-                const color = STUDIO_TRACK_COLORS[seg.speakerIndex % STUDIO_TRACK_COLORS.length];
-                return (
-                  <div
-                    key={idx}
-                    title={`${seg.speaker}: ${formatTimecode(seg.startTime)}–${formatTimecode(seg.endTime)}`}
-                    className="absolute top-2 bottom-2 rounded-xs opacity-85"
-                    style={{
-                      left: `${leftPct}%`,
-                      width: `${widthPct}%`,
-                      backgroundColor: color,
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="max-h-36 overflow-y-auto divide-y divide-[#1E232E] text-[11px]">
-            {previewSegments.slice(0, 12).map((seg, idx) => {
-              const color = STUDIO_TRACK_COLORS[seg.speakerIndex % STUDIO_TRACK_COLORS.length];
-              return (
-                <div key={idx} className="py-1.5 flex items-center gap-2.5">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: color }}
-                  />
-                  <span className="font-mono-tabular text-[#9BA4B5] shrink-0">
-                    {formatTimecode(seg.startTime)}–{formatTimecode(seg.endTime)}
-                  </span>
-                  <span className="font-medium text-[#E6EAF2] shrink-0 max-w-[120px] truncate">
-                    {seg.speaker}
-                  </span>
-                  <span className="text-[#9BA4B5] truncate">{seg.text}</span>
-                </div>
-              );
-            })}
-            {previewSegments.length > 12 && (
-              <div className="py-1.5 text-center text-[#6C7486]">
-                …и ещё {previewSegments.length - 12} реплик
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-[#252A35]">
-            <button
-              type="button"
-              disabled={Boolean(busyLabel)}
-              onClick={() => void handleApplyPreview('append')}
-              className="px-3.5 py-1.5 bg-[#252A35] hover:bg-[#323948] text-[#E6EAF2] font-medium rounded transition-colors"
-            >
-              Добавить к текущим репликам
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(busyLabel)}
-              onClick={() => void handleApplyPreview('replace')}
-              className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-[#0D0F13] font-semibold rounded transition-colors flex items-center gap-1.5"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Заменить таймлайн озвучки
-            </button>
-          </div>
-        </div>
-      )}
+      <ExtractedTimingsPreview
+        segments={previewSegments}
+        peaks={previewPeaks}
+        durationSec={previewDuration}
+        busy={Boolean(busyLabel)}
+        onApply={(mode) => void handleApplyPreview(mode)}
+      />
     </>
   );
 };

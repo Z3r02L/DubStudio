@@ -11,6 +11,14 @@ import {
   setCached,
 } from "./shared.ts";
 import { resolveImdbIdByTitle } from "./catalogSearch.ts";
+import { fetchAnidbAnimeCharacters } from "./anidbCharacters.ts";
+import {
+  ShikimoriRoleRow,
+  fetchAnilistAnimeCharacters,
+  mapShikimoriCharacters,
+  matchAnilistMeta,
+  normalizeCharNameKey,
+} from "./anilistCharacters.ts";
 
 // --- Full Details Endpoints (Anime MAL, AniLibria direct, IMDb) ---
 
@@ -21,7 +29,6 @@ function mergeEpisodes(params: {
 }): CatalogEpisode[] {
   const byNum = new Map<number, CatalogEpisode>();
 
-  // 1. Seed with Jikan episodes (English titles + air dates)
   for (const ep of params.jikanEps || []) {
     if (!Number.isInteger(ep.mal_id) || ep.mal_id <= 0) continue;
     byNum.set(ep.mal_id, {
@@ -31,7 +38,6 @@ function mergeEpisodes(params: {
     });
   }
 
-  // 2. Overlay AniLibria episodes (Russian episode titles + exact durations!)
   for (const ep of params.anilibriaEps || []) {
     const num = Math.round(ep.ordinal);
     if (!Number.isFinite(num) || num <= 0 || Math.abs(ep.ordinal - num) > 0.01) continue;
@@ -46,215 +52,15 @@ function mergeEpisodes(params: {
     });
   }
 
-  // 3. Ensure full contiguous range up to expectedCount (capped cleanly at 200)
   const maxEp = Math.min(
     200,
-    Math.max(
-      params.expectedCount || 0,
-      ...Array.from(byNum.keys()),
-      byNum.size > 0 ? 0 : 12
-    )
+    Math.max(params.expectedCount || 0, ...Array.from(byNum.keys()), byNum.size > 0 ? 0 : 12)
   );
   for (let i = 1; i <= maxEp; i++) {
-    if (!byNum.has(i)) {
-      byNum.set(i, { number: i, title: `Серия ${i}` });
-    }
+    if (!byNum.has(i)) byNum.set(i, { number: i, title: `Серия ${i}` });
   }
 
   return Array.from(byNum.values()).sort((a, b) => a.number - b.number);
-}
-
-interface AnilistCharacterMeta {
-  id: number;
-  fullName: string;
-  nativeName?: string;
-  aliases: string[];
-  role: 'Main' | 'Supporting';
-  gender?: 'male' | 'female' | 'neutral';
-  avatar?: string;
-}
-
-interface ShikimoriRoleRow {
-  roles?: string[];
-  character?: {
-    id: number;
-    name: string;
-    russian?: string;
-    image?: { preview?: string; original?: string };
-  } | null;
-}
-
-function normalizeCharNameKey(name: string): string {
-  return (name || '')
-    .toLowerCase()
-    .replace(/[,.'’"-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function buildNameTokens(name: string): string[] {
-  return normalizeCharNameKey(name)
-    .split(' ')
-    .filter((w) => w.length >= 2);
-}
-
-async function fetchAnilistCharacters(malId: number): Promise<AnilistCharacterMeta[]> {
-  if (!Number.isInteger(malId) || malId <= 0) return [];
-  const cacheKey = `anilist:chars:${malId}`;
-  const cached = getCached<AnilistCharacterMeta[]>(cacheKey);
-  if (cached) return cached;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
-  try {
-    const res = await fetch('https://graphql.anilist.co', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent': 'DubDeskStudio/1.0',
-      },
-      body: JSON.stringify({
-        query: `query($idMal: Int) {
-          Media(idMal: $idMal, type: ANIME) {
-            characters(sort: [ROLE, RELEVANCE], perPage: 25) {
-              edges {
-                role
-                node {
-                  id
-                  name { full native alternative }
-                  gender
-                  image { medium }
-                }
-              }
-            }
-          }
-        }`,
-        variables: { idMal: malId },
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
-      data?: {
-        Media?: {
-          characters?: {
-            edges?: Array<{
-              role?: string;
-              node?: {
-                id?: number;
-                name?: { full?: string; native?: string; alternative?: string[] };
-                gender?: string | null;
-                image?: { medium?: string };
-              };
-            }>;
-          };
-        };
-      };
-    };
-
-    const edges = json?.data?.Media?.characters?.edges || [];
-    const list: AnilistCharacterMeta[] = [];
-    for (const edge of edges) {
-      const node = edge.node;
-      const fullName = (node?.name?.full || '').trim();
-      if (!node?.id || !fullName) continue;
-      const g = (node.gender || '').toLowerCase();
-      const gender: 'male' | 'female' | 'neutral' | undefined =
-        g === 'male' ? 'male' : g === 'female' ? 'female' : g ? 'neutral' : undefined;
-      const aliases = Array.from(
-        new Set(
-          [fullName, node.name?.native || '', ...(node.name?.alternative || [])]
-            .map((s) => s.trim())
-            .filter((s) => s.length >= 2)
-        )
-      );
-      list.push({
-        id: node.id,
-        fullName,
-        nativeName: node.name?.native || undefined,
-        aliases,
-        role: edge.role === 'MAIN' ? 'Main' : 'Supporting',
-        gender,
-        avatar: node.image?.medium || undefined,
-      });
-    }
-    setCached(cacheKey, list, 60 * 60 * 1000);
-    return list;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function matchAnilistMeta(
-  engName: string,
-  anilistChars: AnilistCharacterMeta[]
-): AnilistCharacterMeta | undefined {
-  if (!engName || anilistChars.length === 0) return undefined;
-  const targetKey = normalizeCharNameKey(engName);
-  const targetTokens = buildNameTokens(engName);
-  if (targetTokens.length === 0) return undefined;
-
-  let best: AnilistCharacterMeta | undefined;
-  let bestScore = 0;
-
-  for (const cand of anilistChars) {
-    for (const alias of [cand.fullName, ...cand.aliases]) {
-      const aliasKey = normalizeCharNameKey(alias);
-      if (aliasKey === targetKey) return cand;
-      const aliasTokens = buildNameTokens(alias);
-      if (aliasTokens.length === 0) continue;
-      const setA = new Set(aliasTokens);
-      let hits = 0;
-      for (const t of targetTokens) {
-        if (setA.has(t)) hits++;
-      }
-      if (hits === 0) continue;
-      const score = hits / Math.max(targetTokens.length, aliasTokens.length);
-      if (score > bestScore && (hits >= 2 || (hits === 1 && targetTokens.length === 1 && aliasTokens.length === 1))) {
-        bestScore = score;
-        best = cand;
-      }
-    }
-  }
-  return bestScore >= 0.6 ? best : undefined;
-}
-
-function mapShikimoriCharacters(
-  roles: ShikimoriRoleRow[],
-  anilistChars: AnilistCharacterMeta[]
-): CatalogCharacter[] {
-  const charRoles = roles.filter((r) => r.character && r.character.id);
-  charRoles.sort((a, b) => (a.roles?.includes('Main') ? 0 : 1) - (b.roles?.includes('Main') ? 0 : 1));
-  const seenCharIds = new Set<number>();
-  const characters: CatalogCharacter[] = [];
-
-  for (const r of charRoles) {
-    if (!r.character || seenCharIds.has(r.character.id)) continue;
-    seenCharIds.add(r.character.id);
-    const imgPath = r.character.image?.preview || r.character.image?.original;
-    const alMeta = matchAnilistMeta(r.character.name, anilistChars);
-    const aliases = Array.from(
-      new Set(
-        [r.character.name, r.character.russian || '', ...(alMeta?.aliases || [])]
-          .map((s) => s.trim())
-          .filter((s) => s.length >= 2)
-      )
-    );
-    characters.push({
-      id: `char-mal-${r.character.id}`,
-      name: r.character.russian || r.character.name,
-      role: r.roles?.includes('Main') ? 'Main' : 'Supporting',
-      gender: alMeta?.gender,
-      aliases,
-      avatar: imgPath ? `https://shikimori.io${imgPath}` : alMeta?.avatar,
-    });
-    if (characters.length >= 20) break;
-  }
-
-  return characters;
 }
 
 export async function getAnimeDetails(malId: number): Promise<{
@@ -263,62 +69,74 @@ export async function getAnimeDetails(malId: number): Promise<{
   characters: CatalogCharacter[];
 } | null> {
   const cacheKey = `anime-details:v2:${malId}`;
-  const cached = getCached<{ item: CatalogItem; episodes: CatalogEpisode[]; characters: CatalogCharacter[] }>(cacheKey);
+  const cached = getCached<{
+    item: CatalogItem;
+    episodes: CatalogEpisode[];
+    characters: CatalogCharacter[];
+  }>(cacheKey);
   if (cached) return cached;
 
-  const [jikanInfo, jikanChars, jikanEps1, shikiInfo, shikiRoles, anizipInfo, anilistChars] = await Promise.all([
-    fetchJsonWithTimeout<{
-      data?: {
-        mal_id: number;
-        title: string;
-        title_english?: string;
-        title_japanese?: string;
-        type?: string;
+  const [jikanInfo, jikanChars, jikanEps1, shikiInfo, shikiRoles, anizipInfo, anilistRes] =
+    await Promise.all([
+      fetchJsonWithTimeout<{
+        data?: {
+          mal_id: number;
+          title: string;
+          title_english?: string;
+          title_japanese?: string;
+          type?: string;
+          episodes?: number;
+          year?: number;
+          score?: number;
+          synopsis?: string;
+          images?: { jpg?: { large_image_url?: string } };
+        };
+      }>(`https://api.jikan.moe/v4/anime/${malId}`),
+      fetchJsonWithTimeout<{
+        data?: Array<{
+          role: string;
+          character: { mal_id: number; name: string; images?: { jpg?: { image_url?: string } } };
+        }>;
+      }>(`https://api.jikan.moe/v4/anime/${malId}/characters`),
+      fetchJsonWithTimeout<{
+        data?: Array<{ mal_id: number; title: string; aired?: string }>;
+        pagination?: { has_next_page?: boolean };
+      }>(`https://api.jikan.moe/v4/anime/${malId}/episodes?page=1`),
+      fetchJsonWithTimeout<{
+        id: number;
+        name: string;
+        russian?: string;
+        japanese?: string[];
         episodes?: number;
-        year?: number;
-        score?: number;
-        synopsis?: string;
-        images?: { jpg?: { large_image_url?: string } };
-      };
-    }>(`https://api.jikan.moe/v4/anime/${malId}`),
-    fetchJsonWithTimeout<{
-      data?: Array<{
-        role: string;
-        character: { mal_id: number; name: string; images?: { jpg?: { image_url?: string } } };
-      }>;
-    }>(`https://api.jikan.moe/v4/anime/${malId}/characters`),
-    fetchJsonWithTimeout<{
-      data?: Array<{ mal_id: number; title: string; aired?: string }>;
-      pagination?: { has_next_page?: boolean };
-    }>(`https://api.jikan.moe/v4/anime/${malId}/episodes?page=1`),
-    fetchJsonWithTimeout<{
-      id: number;
-      name: string;
-      russian?: string;
-      japanese?: string[];
-      episodes?: number;
-      episodes_aired?: number;
-      score?: string;
-      description?: string;
-      aired_on?: string;
-      image?: { original?: string };
-    }>(`https://shikimori.io/api/animes/${malId}`, { 'User-Agent': 'DubDeskStudio/1.0 (dubbing-workstation)' }),
-    fetchJsonWithTimeout<ShikimoriRoleRow[]>(
-      `https://shikimori.io/api/animes/${malId}/roles`,
-      { 'User-Agent': 'DubDeskStudio/1.0 (dubbing-workstation)' }
-    ),
-    fetchJsonWithTimeout<{
-      titles?: Record<string, string>;
-      mappings?: { imdb_id?: string | null; anidb_id?: number | null; themoviedb_id?: string | number | null };
-      images?: Array<{ coverType?: string; url?: string }>;
-      episodes?: Record<
-        string,
-        { episodeNumber?: number; airdate?: string; title?: Record<string, string> }
-      >;
-    }>(`https://api.ani.zip/mappings?mal_id=${malId}`, {}, 6000),
-    fetchAnilistCharacters(malId),
-  ]);
+        episodes_aired?: number;
+        score?: string;
+        description?: string;
+        aired_on?: string;
+        image?: { original?: string };
+      }>(`https://shikimori.io/api/animes/${malId}`, {
+        'User-Agent': 'DubDeskStudio/1.0 (dubbing-workstation)',
+      }),
+      fetchJsonWithTimeout<ShikimoriRoleRow[]>(
+        `https://shikimori.io/api/animes/${malId}/roles`,
+        { 'User-Agent': 'DubDeskStudio/1.0 (dubbing-workstation)' }
+      ),
+      fetchJsonWithTimeout<{
+        titles?: Record<string, string>;
+        mappings?: {
+          imdb_id?: string | null;
+          anidb_id?: number | null;
+          themoviedb_id?: string | number | null;
+        };
+        images?: Array<{ coverType?: string; url?: string }>;
+        episodes?: Record<
+          string,
+          { episodeNumber?: number; airdate?: string; title?: Record<string, string> }
+        >;
+      }>(`https://api.ani.zip/mappings?mal_id=${malId}`, {}, 6000),
+      fetchAnilistAnimeCharacters(malId),
+    ]);
 
+  const anilistChars = anilistRes.characters;
   const known = KNOWN_MAL_TO_IMDB[malId];
   const titleRomaji =
     jikanInfo?.data?.title || shikiInfo?.name || anizipInfo?.titles?.['x-jat'] || undefined;
@@ -342,7 +160,6 @@ export async function getAnimeDetails(malId: number): Promise<{
       ? anizipInfo.mappings.imdb_id
       : undefined);
 
-  // Fetch IMDb ID (using official English title!), matching AniLibria release, and optional Jikan page 2 in parallel
   const [resolvedImdb, anilibriaRel, jikanEps2] = await Promise.all([
     directImdb
       ? Promise.resolve(directImdb)
@@ -355,7 +172,6 @@ export async function getAnimeDetails(malId: number): Promise<{
       : Promise.resolve(null),
   ]);
 
-  // Extract AniZip episode titles as fallback when Jikan has none
   const anizipEps: Array<{ mal_id: number; title?: string; aired?: string }> = [];
   if (anizipInfo?.episodes) {
     for (const [key, epObj] of Object.entries(anizipInfo.episodes)) {
@@ -390,16 +206,18 @@ export async function getAnimeDetails(malId: number): Promise<{
       ? `https://shikimori.io${shikiInfo.image.original}`
       : undefined;
   const anizipPoster = anizipInfo?.images?.find((img) => img.coverType === 'Poster')?.url;
-
   const titleJa =
-    jikanInfo?.data?.title_japanese ||
-    shikiInfo?.japanese?.[0] ||
-    anizipInfo?.titles?.ja ||
-    undefined;
+    jikanInfo?.data?.title_japanese || shikiInfo?.japanese?.[0] || anizipInfo?.titles?.ja || undefined;
+  const anidbId =
+    Number.isInteger(Number(anizipInfo?.mappings?.anidb_id)) &&
+    Number(anizipInfo?.mappings?.anidb_id) > 0
+      ? Number(anizipInfo?.mappings?.anidb_id)
+      : undefined;
 
   const item: CatalogItem = {
     id: `mal:${malId}`,
     malId,
+    anidbId,
     anilibriaId: anilibriaRel?.id,
     imdbId: resolvedImdb || undefined,
     titleEn,
@@ -418,7 +236,6 @@ export async function getAnimeDetails(malId: number): Promise<{
     synopsis: anilibriaRel?.description || jikanInfo?.data?.synopsis,
   };
 
-  // Prefer Shikimori characters (Russian names + reliable rate limit), enriched with AniList official gender & aliases
   let characters: CatalogCharacter[] = Array.isArray(shikiRoles)
     ? mapShikimoriCharacters(shikiRoles, anilistChars)
     : [];
@@ -453,6 +270,37 @@ export async function getAnimeDetails(malId: number): Promise<{
     }));
   }
 
+  if (anidbId) {
+    const anidbChars = await fetchAnidbAnimeCharacters(anidbId);
+    if (anidbChars.length > 0) {
+      if (characters.length === 0) {
+        characters = anidbChars.slice(0, 20).map((c) => ({
+          id: c.id,
+          name: c.name,
+          role: c.role,
+          gender: c.gender,
+          aliases: c.aliases,
+          avatar: c.avatar,
+        }));
+      } else {
+        for (const ch of characters) {
+          if (ch.gender && ch.avatar) continue;
+          const match = anidbChars.find((ac) => {
+            const acKey = normalizeCharNameKey(ac.name);
+            return [ch.name, ...(ch.aliases || [])].some(
+              (n) => normalizeCharNameKey(n) === acKey || computeTitleSimilarity(n, ac.name) >= 0.85
+            );
+          });
+          if (match) {
+            if (!ch.gender && match.gender) ch.gender = match.gender;
+            if (!ch.avatar && match.avatar) ch.avatar = match.avatar;
+            ch.aliases = Array.from(new Set([...(ch.aliases || []), match.name]));
+          }
+        }
+      }
+    }
+  }
+
   const episodes = mergeEpisodes({
     anilibriaEps: anilibriaRel?.episodes,
     jikanEps: allJikanEps,
@@ -470,7 +318,11 @@ export async function getAnilibriaDetails(anilibriaId: number): Promise<{
   characters: CatalogCharacter[];
 } | null> {
   const cacheKey = `anilibria-details:${anilibriaId}`;
-  const cached = getCached<{ item: CatalogItem; episodes: CatalogEpisode[]; characters: CatalogCharacter[] }>(cacheKey);
+  const cached = getCached<{
+    item: CatalogItem;
+    episodes: CatalogEpisode[];
+    characters: CatalogCharacter[];
+  }>(cacheKey);
   if (cached) return cached;
 
   const rel = await getAnilibriaReleaseById(anilibriaId);
@@ -480,7 +332,6 @@ export async function getAnilibriaDetails(anilibriaId: number): Promise<{
   const titleEn = rel.name?.english || titleRu;
   const isMovie = rel.type?.value === 'MOVIE';
 
-  // Try resolving Shikimori MAL ID & IMDb ID in parallel for characters + OpenSubtitles
   const [shikiMatches, resolvedImdb] = await Promise.all([
     fetchJsonWithTimeout<Array<{ id: number; name: string; russian?: string }>>(
       `https://shikimori.io/api/animes?search=${encodeURIComponent(titleEn || titleRu)}&limit=5`,
@@ -499,17 +350,17 @@ export async function getAnilibriaDetails(anilibriaId: number): Promise<{
 
   let characters: CatalogCharacter[] = [];
   if (shikiHit) {
-    const [roles, anilistChars] = await Promise.all([
+    const [roles, anilistRes] = await Promise.all([
       fetchJsonWithTimeout<ShikimoriRoleRow[]>(
         `https://shikimori.io/api/animes/${shikiHit.id}/roles`,
         { 'User-Agent': 'DubDeskStudio/1.0 (dubbing-workstation)' }
       ),
-      fetchAnilistCharacters(shikiHit.id),
+      fetchAnilistAnimeCharacters(shikiHit.id),
     ]);
     if (Array.isArray(roles)) {
-      characters = mapShikimoriCharacters(roles, anilistChars);
-    } else if (anilistChars.length > 0) {
-      characters = anilistChars.slice(0, 20).map((al) => ({
+      characters = mapShikimoriCharacters(roles, anilistRes.characters);
+    } else if (anilistRes.characters.length > 0) {
+      characters = anilistRes.characters.slice(0, 20).map((al) => ({
         id: `char-al-${al.id}`,
         name: al.fullName,
         role: al.role,
@@ -554,7 +405,11 @@ export async function getImdbDetails(
   characters: CatalogCharacter[];
 } | null> {
   const cacheKey = `imdb-details:${type}:${imdbId}`;
-  const cached = getCached<{ item: CatalogItem; episodes: CatalogEpisode[]; characters: CatalogCharacter[] }>(cacheKey);
+  const cached = getCached<{
+    item: CatalogItem;
+    episodes: CatalogEpisode[];
+    characters: CatalogCharacter[];
+  }>(cacheKey);
   if (cached) return cached;
 
   const res = await fetchJsonWithTimeout<{

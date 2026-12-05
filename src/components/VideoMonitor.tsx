@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import { Radio } from 'lucide-react';
 import {
   Character,
@@ -131,39 +130,59 @@ export const VideoMonitor: React.FC<VideoMonitorProps> = ({
       (videoSourceKind === 'hls' || /\.m3u8(\?|$)/i.test(videoUrl))
   );
 
-  // Attach hls.js for HLS (.m3u8) episode streams
+  // Attach hls.js lazily only when an HLS (.m3u8) stream is active
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl || !videoUrl || !isHlsStream) return;
 
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-      });
-      hls.loadSource(videoUrl);
-      hls.attachMedia(videoEl);
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          hls.destroy();
-          onVideoPlaybackErrorRef.current();
-        }
-      });
-      return () => {
-        hls.destroy();
-      };
-    }
+    let cancelled = false;
+    let hlsInstance: { destroy: () => void } | null = null;
+    let usedNativeHls = false;
 
-    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = videoUrl;
-      return () => {
+    void import('hls.js')
+      .then(({ default: Hls }) => {
+        if (cancelled) return;
+        if (Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+          });
+          hlsInstance = hls;
+          hls.loadSource(videoUrl);
+          hls.attachMedia(videoEl);
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) {
+              hls.destroy();
+              hlsInstance = null;
+              onVideoPlaybackErrorRef.current();
+            }
+          });
+          return;
+        }
+
+        if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+          usedNativeHls = true;
+          videoEl.src = videoUrl;
+          return;
+        }
+
+        onVideoPlaybackErrorRef.current();
+      })
+      .catch(() => {
+        if (!cancelled) onVideoPlaybackErrorRef.current();
+      });
+
+    return () => {
+      cancelled = true;
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
+      if (usedNativeHls) {
         videoEl.removeAttribute('src');
         videoEl.load();
-      };
-    }
-
-    onVideoPlaybackErrorRef.current();
-    return undefined;
+      }
+    };
   }, [videoUrl, isHlsStream, videoRef]);
 
   // Toggle hotkeys overlay with '?' and close popovers on Escape

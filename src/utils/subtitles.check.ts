@@ -6,6 +6,7 @@ import {
   shiftCuesTiming,
 } from './subtitles';
 import { autoClassifyCharactersGender } from './workload';
+import { resolveActiveAndNextCue } from './cueNavigation';
 
 // 1. ASS parsing skips signs, drawings (\p1), OP/ED karaoke, and keeps dialogue + speakers
 const sampleAss = `[Script Info]
@@ -102,5 +103,28 @@ assert.ok(shiftedDown.cues[0].endTime > shiftedDown.cues[0].startTime);
 const shiftedUp = shiftCuesTiming(built.cues, 1.5);
 assert.equal(shiftedUp.cues[0].startTime, 6.5);
 assert.equal(shiftedUp.cues[0].endTime, 9.5);
+
+// 6. Cue navigation hint advancement, seek fallback, overlap precedence, and paused fallback
+const navEmpty = resolveActiveAndNextCue([], 10, 0, true, null);
+assert.equal(navEmpty.activeCue, null);
+assert.equal(navEmpty.nextCue, null);
+
+const navFirst = resolveActiveAndNextCue(built.cues, 6.0, 0, true, null);
+assert.equal(navFirst.activeCue?.id, built.cues[0].id);
+assert.equal(navFirst.nextCue?.id, built.cues[1].id);
+assert.equal(navFirst.nextHintIdx, 0);
+
+const navAdvance = resolveActiveAndNextCue(built.cues, 9.0, navFirst.nextHintIdx, true, null);
+assert.equal(navAdvance.activeCue?.id, built.cues[1].id);
+assert.equal(navAdvance.nextCue?.id, built.cues[2].id);
+assert.equal(navAdvance.nextHintIdx, 1);
+
+const navSeekBack = resolveActiveAndNextCue(built.cues, 2.0, 3, true, built.cues[2]);
+assert.equal(navSeekBack.activeCue, null, 'Playing gap should not fall back to selectedCue');
+assert.equal(navSeekBack.nextCue?.id, built.cues[0].id);
+
+const navPausedGap = resolveActiveAndNextCue(built.cues, 2.0, 3, false, built.cues[2]);
+assert.equal(navPausedGap.activeCue?.id, built.cues[2].id, 'Paused gap should show selectedCue');
+assert.equal(navPausedGap.nextCue?.id, built.cues[0].id);
 
 console.log('subtitles.check.ts: all assertions passed');
